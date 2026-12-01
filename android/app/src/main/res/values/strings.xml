@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LiTer</string>
+    <string name="new_tab">New tab</string>
+    <string name="paste">Paste</string>
+    <string name="copy">Copy</string>
+    <string name="toggle_keys">Toggle extra keys</string>
+    <string name="notification_channel_name">Linux Terminal Sessions</string>
+    <string name="notification_title">LiTer — Linux Terminal</string>
+    <string name="notification_running">Debian ARM64 session active</string>
+</resources>

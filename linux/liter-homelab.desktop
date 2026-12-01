@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=LiTer Homelab
+Comment=Managed Docker & Linux Project Dashboard
+Exec=/usr/local/bin/liter-homelab open
+Icon=liter-homelab
+Terminal=false
+Type=Application
+Categories=Development;System;
+Keywords=docker;homelab;container;linux;terminal;
+StartupNotify=true

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="term_bg">#121216</color>
+    <color name="term_fg">#E4E6EB</color>
+    <color name="bar_bg">#1B1C22</color>
+    <color name="bar_divider">#2A2C37</color>
+    <color name="tab_active_bg">#121216</color>
+    <color name="tab_inactive_bg">#1B1C22</color>
+    <color name="tab_text_active">#E4E6EB</color>
+    <color name="tab_text_inactive">#7D8597</color>
+    <color name="accent_green">#50FA7B</color>
+    <color name="accent_blue">#7AA2F7</color>
+    <color name="key_bg">#242630</color>
+    <color name="key_bg_active">#364B7A</color>
+    <color name="key_text">#D8DEE9</color>
+</resources>

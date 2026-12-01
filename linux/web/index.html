@@ -1,0 +1,897 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LiTer — Debian Homelab &amp; Docker Manager</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 108 108'%3E%3Crect width='108' height='108' rx='16' fill='%23121216'/%3E%3Cpath d='M14,20 L94,20 A4,4 0 0,1 98,24 L98,34 L10,34 L10,24 A4,4 0 0,1 14,20 Z' fill='%231B1C22'/%3E%3Cpath d='M24,46 L46,58 L24,70 L24,63 L35,58 L24,53 Z' fill='%2350FA7B'/%3E%3Crect x='50' y='64' width='28' height='7' fill='%23E4E6EB'/%3E%3C/svg%3E" />
+  <style>
+    :root {
+      --bg: #0e0f14;
+      --sidebar: #14161d;
+      --card: #181a22;
+      --card-hover: #1f222d;
+      --input: #0d0e13;
+      --border: #282c3a;
+      --text: #eaedf5;
+      --muted: #8a92a8;
+      --green: #50fa7b;
+      --green-bg: #22863a;
+      --blue: #7aa2f7;
+      --purple: #bb9af7;
+      --amber: #e0af68;
+      --red: #f7768e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      display: flex;
+      min-height: 100vh;
+    }
+    .mono { font-family: "JetBrains Mono", "Consolas", monospace; }
+
+    /* Sidebar */
+    aside {
+      width: 248px;
+      background: var(--sidebar);
+      border-right: 1px solid var(--border);
+      padding: 20px 14px;
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+    }
+    .brand-row { display: flex; align-items: center; gap: 10px; }
+    .brand { font-size: 21px; font-weight: 800; color: var(--green); letter-spacing: -0.4px; }
+    .tagline { font-size: 12px; color: var(--muted); margin-top: 6px; margin-bottom: 22px; }
+    .nav-btn {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--text);
+      padding: 10px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 13.5px;
+      margin-bottom: 6px;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .nav-btn:hover { background: var(--card); }
+    .nav-btn.active {
+      background: var(--card-hover);
+      border-color: var(--green);
+      font-weight: 600;
+      box-shadow: inset 3px 0 0 var(--green);
+    }
+    .sidebar-footer {
+      margin-top: auto;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      font-size: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    /* Main Content */
+    main {
+      flex: 1;
+      padding: 22px 26px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    h1 { margin: 0; font-size: 20px; font-weight: 700; }
+    .btn {
+      background: #222531;
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 8px 13px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 12.5px;
+      font-weight: 500;
+      white-space: nowrap;
+      transition: background 0.15s;
+    }
+    .btn:hover { background: var(--card-hover); }
+    .btn-primary { background: var(--green-bg); border-color: transparent; color: #fff; font-weight: 600; }
+    .btn-primary:hover { background: #2ea043; }
+    .btn-danger { background: #3a1a22; border-color: #5a2834; color: var(--red); }
+    .btn-sm { padding: 5px 9px; font-size: 11.5px; }
+
+    /* Stat Cards */
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(160px, 1fr));
+      gap: 12px;
+    }
+    .stat-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+      position: relative;
+      overflow: hidden;
+    }
+    .stat-card::before {
+      content: "";
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      height: 3px;
+      background: var(--accent, var(--green));
+    }
+    .stat-label { font-size: 11px; font-weight: 700; color: var(--muted); letter-spacing: 0.6px; }
+    .stat-val { font-size: 18px; font-weight: 700; margin-top: 6px; }
+    .stat-sub { font-size: 11.5px; color: var(--muted); margin-top: 3px; }
+
+    /* Cards & Tables */
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 12px;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .card-title { font-size: 13px; font-weight: 700; letter-spacing: 0.4px; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th {
+      text-align: left;
+      font-size: 11px;
+      color: var(--muted);
+      padding: 10px;
+      border-bottom: 1px solid var(--border);
+      background: #14161e;
+    }
+    td {
+      padding: 10px;
+      border-bottom: 1px solid #1f222d;
+      vertical-align: middle;
+    }
+    tr:hover td { background: #1d202b; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .badge-run { background: rgba(80, 250, 123, 0.12); color: var(--green); }
+    .badge-stop { background: rgba(138, 146, 168, 0.12); color: var(--muted); }
+    .badge-empty { background: rgba(224, 175, 104, 0.14); color: var(--amber); }
+
+    .log-box {
+      background: var(--input);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      height: 170px;
+      overflow-y: auto;
+      font-size: 12px;
+      line-height: 1.5;
+      color: #cdd6f4;
+      white-space: pre-wrap;
+    }
+
+    /* Info Grid for System Tab */
+    .info-grid { display: grid; grid-template-columns: repeat(2, minmax(260px, 1fr)); gap: 14px; }
+    .kv-row { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid #222532; font-size: 13px; gap: 12px; }
+    .kv-row:last-child { border-bottom: none; }
+
+    /* Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.68);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 50;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      width: 940px;
+      max-width: 100%;
+      max-height: 92vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .modal-head {
+      background: var(--card);
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: 700;
+    }
+    .modal-body { padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+    .modal-foot {
+      background: var(--card);
+      padding: 12px 18px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      gap: 10px;
+      justify-content: flex-end;
+    }
+    .form-row { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 10px; }
+    .field label { display: block; font-size: 11.5px; color: var(--muted); margin-bottom: 4px; }
+    .field input, textarea {
+      width: 100%;
+      background: var(--input);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 8px 10px;
+      border-radius: 6px;
+      font-size: 13px;
+    }
+    .presets { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .split-grid { display: grid; grid-template-columns: 390px 1fr; gap: 14px; min-height: 330px; }
+    .mod-list {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px;
+      max-height: 360px;
+      overflow-y: auto;
+    }
+    .mod-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 6px 8px;
+      border-bottom: 1px solid #222532;
+      gap: 8px;
+    }
+    .mod-item:last-child { border-bottom: none; }
+    .mod-name { font-size: 12.5px; font-weight: 600; }
+    .mod-hint { font-size: 11px; color: var(--muted); }
+    .port-input { width: 78px !important; text-align: center; color: var(--green) !important; font-weight: 600; }
+    .port-bad { border-color: var(--red) !important; color: var(--red) !important; }
+    .hidden { display: none !important; }
+
+    @media (max-width: 960px) {
+      body { flex-direction: column; }
+      aside { width: 100%; }
+      .stats-grid { grid-template-columns: repeat(2, 1fr); }
+      .split-grid, .form-row, .info-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <aside>
+    <div class="brand-row">
+      <svg width="32" height="32" viewBox="0 0 108 108" style="border-radius:6px;flex-shrink:0;">
+        <rect width="108" height="108" rx="16" fill="#121216"/>
+        <path d="M14,20 L94,20 A4,4 0 0,1 98,24 L98,34 L10,34 L10,24 A4,4 0 0,1 14,20 Z" fill="#1B1C22"/>
+        <path d="M24,46 L46,58 L24,70 L24,63 L35,58 L24,53 Z" fill="#50FA7B"/>
+        <rect x="50" y="64" width="28" height="7" fill="#E4E6EB"/>
+      </svg>
+      <div class="brand mono">LiTer</div>
+    </div>
+    <div class="tagline">Debian Homelab • Docker Manager</div>
+    <button class="nav-btn active" onclick="showTab('dashboard', this)">▣ Dashboard &amp; Projects</button>
+    <button class="nav-btn" onclick="showTab('containers', this)">🐳 All Containers</button>
+    <button class="nav-btn" onclick="showTab('console', this)">⌘ Activity Console</button>
+    <button class="nav-btn" onclick="showTab('system', this)">⚙ Host &amp; Remote Access</button>
+
+    <div class="sidebar-footer">
+      <div id="sbStatus" style="font-weight:700;color:var(--green);">● Checking...</div>
+      <div id="sbHost" class="mono" style="color:var(--muted);"></div>
+      <div id="sbPath" class="mono" style="color:var(--muted);word-break:break-all;font-size:11px;"></div>
+      <div style="display:flex;gap:6px;margin-top:4px;">
+        <button class="btn btn-sm" style="flex:1;color:var(--green);" onclick="dockerServiceAction('start')">▶ Docker</button>
+        <button class="btn btn-sm" style="flex:1;color:var(--amber);" onclick="dockerServiceAction('restart')">↻ Restart</button>
+      </div>
+    </div>
+  </aside>
+
+  <main>
+    <div class="topbar">
+      <h1>Managed Debian Homelab</h1>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn" onclick="pruneDocker()">🧹 Prune Disk</button>
+        <button class="btn" onclick="refreshAll()">↻ Refresh</button>
+        <button class="btn btn-primary" onclick="openCreateModal()">+ Create Project</button>
+      </div>
+    </div>
+
+    <section id="tab-dashboard" style="display:flex;flex-direction:column;gap:14px;">
+      <div class="stats-grid">
+        <div class="stat-card" style="--accent:var(--green);">
+          <div class="stat-label">DEBIAN HOST</div>
+          <div id="stHost" class="stat-val">—</div>
+          <div id="stUptime" class="stat-sub">Uptime: —</div>
+        </div>
+        <div class="stat-card" style="--accent:var(--blue);">
+          <div class="stat-label">DOCKER ENGINE</div>
+          <div id="stDocker" class="stat-val">—</div>
+          <div id="stRunning" class="stat-sub">0 running</div>
+        </div>
+        <div class="stat-card" style="--accent:var(--purple);">
+          <div class="stat-label">MEMORY (RAM)</div>
+          <div id="stRam" class="stat-val">—</div>
+          <div id="stCpu" class="stat-sub">— cores</div>
+        </div>
+        <div class="stat-card" style="--accent:var(--amber);">
+          <div class="stat-label">DISK USAGE</div>
+          <div id="stDisk" class="stat-val">—</div>
+          <div id="stArch" class="stat-sub">Containers storage</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div id="projTitle" class="card-title">PROJECTS &amp; STACKS (0)</div>
+          <div style="font-size:12px;color:var(--muted);">1 folder di <span id="projDirSpan" class="mono"></span> = 1 project</div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>PROJECT</th>
+                <th>MODULES / IMAGES</th>
+                <th>PORTS</th>
+                <th>STATUS</th>
+                <th style="text-align:right;">ACTIONS</th>
+              </tr>
+            </thead>
+            <tbody id="projBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">RECENT ACTIVITY</div>
+        </div>
+        <div id="logMini" class="log-box mono"></div>
+      </div>
+    </section>
+
+    <section id="tab-containers" class="card hidden">
+      <div class="card-header">
+        <div class="card-title">ALL DOCKER CONTAINERS (docker ps -a)</div>
+        <button class="btn btn-sm" onclick="loadDockerPs()">↻ Reload</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>NAME</th><th>IMAGE</th><th>STATUS</th><th>PORTS</th><th>SHELL COMMAND</th></tr></thead>
+          <tbody id="psBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="tab-console" class="card hidden">
+      <div class="card-header">
+        <div class="card-title">ACTIVITY CONSOLE</div>
+      </div>
+      <div id="logFull" class="log-box mono" style="height:460px;"></div>
+    </section>
+
+    <section id="tab-system" class="hidden" style="display:flex;flex-direction:column;gap:14px;">
+      <div class="info-grid">
+        <div class="card">
+          <div class="card-header"><div class="card-title">SYSTEM INFORMATION</div></div>
+          <div class="kv-row"><span style="color:var(--muted);">Hostname</span><span id="sysHost" class="mono">—</span></div>
+          <div class="kv-row"><span style="color:var(--muted);">Operating System</span><span id="sysOs" class="mono">—</span></div>
+          <div class="kv-row"><span style="color:var(--muted);">Kernel &amp; Arch</span><span id="sysKernel" class="mono">—</span></div>
+          <div class="kv-row"><span style="color:var(--muted);">Docker / Compose</span><span id="sysDocker" class="mono">—</span></div>
+          <div class="kv-row"><span style="color:var(--muted);">Containers Path</span><span id="sysPath" class="mono">—</span></div>
+        </div>
+        <div class="card">
+          <div class="card-header"><div class="card-title">LAN ACCESS &amp; LITER ANDROID REMOTE</div></div>
+          <div class="kv-row"><span style="color:var(--muted);">Dashboard URL</span><span id="sysUrls" class="mono" style="color:var(--green);text-align:right;">—</span></div>
+          <div style="margin-top:10px;font-size:12px;color:var(--muted);">Akses Docker Debian ini dari tablet Android (LiTer Android) via SSH:</div>
+          <div id="sysRemoteCmd" class="log-box mono" style="height:82px;margin-top:8px;"></div>
+          <div style="display:flex;gap:8px;margin-top:10px;">
+            <button class="btn btn-sm" onclick="dockerServiceAction('start')">▶ Start Docker</button>
+            <button class="btn btn-sm" onclick="dockerServiceAction('restart')">↻ Restart Docker</button>
+            <button class="btn btn-sm btn-danger" onclick="dockerServiceAction('stop')">⏹ Stop Docker</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Multi-Module Create / Edit Modal -->
+  <div id="modalBackdrop" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-head">
+        <span id="modalTitle">Create Project</span>
+        <button class="btn btn-sm" onclick="closeModal()">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-row">
+          <div class="field">
+            <label>Nama Project (folder di containers/)</label>
+            <input id="inpName" class="mono" value="my-project" oninput="regenYaml()" />
+          </div>
+          <div class="field">
+            <label>Database Name (jika pilih DB)</label>
+            <input id="inpDbName" class="mono" value="app_db" oninput="regenYaml()" />
+          </div>
+          <div class="field">
+            <label>DB Root Password</label>
+            <input id="inpDbPass" class="mono" value="liter123" oninput="regenYaml()" />
+          </div>
+        </div>
+
+        <div id="presetRow" class="presets">
+          <span style="font-size:12px;color:var(--muted);font-weight:700;">Quick Preset:</span>
+          <button class="btn btn-sm" onclick="applyPreset(['php','sqliteweb'],'php-sqlite-app')">PHP + SQLite</button>
+          <button class="btn btn-sm" onclick="applyPreset(['php','mysql'],'php-mysql-app')">PHP + MySQL</button>
+          <button class="btn btn-sm" onclick="applyPreset(['wordpress','mariadb'],'wordpress-site')">WordPress</button>
+          <button class="btn btn-sm" onclick="applyPreset(['nodejs','postgres','redis'],'node-api')">Node + Postgres + Redis</button>
+          <button class="btn btn-sm" onclick="applyPreset([],'my-project')">Reset</button>
+        </div>
+
+        <div class="split-grid">
+          <div>
+            <div style="font-size:11px;font-weight:700;color:var(--green);margin-bottom:6px;">CENTANG MODUL &amp; PORT:</div>
+            <div id="modList" class="mod-list"></div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            <div style="font-size:11px;font-weight:700;color:var(--muted);">DOCKER-COMPOSE.YML (AUTO-GENERATED):</div>
+            <textarea id="inpYaml" class="mono" style="flex:1;min-height:290px;" oninput="if(isEditMode) validatePorts()"></textarea>
+            <div id="depHint" style="font-size:12px;font-weight:600;"></div>
+            <div id="portWarn" style="font-size:12px;font-weight:600;"></div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" onclick="closeModal()">Batal</button>
+        <button class="btn" onclick="submitProject(false)">💾 Simpan Saja</button>
+        <button class="btn btn-primary" onclick="submitProject(true)">💾 Simpan &amp; ▶ Run Project</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Logs Modal -->
+  <div id="logsBackdrop" class="modal-backdrop">
+    <div class="modal" style="width:780px;">
+      <div class="modal-head">
+        <span id="logsTitle">Container Logs</span>
+        <button class="btn btn-sm" onclick="document.getElementById('logsBackdrop').classList.remove('open')">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="logsOutput" class="log-box mono" style="height:400px;"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const MODULES = [
+      { id: "php",        name: "PHP 8.3 (Apache+SQLite)", hint: "Built-in Apache + SQLite (tanpa Nginx)", port: 8080, checked: true },
+      { id: "sqliteweb",  name: "SQLite Web UI",           hint: "UI browser untuk database.sqlite",       port: 8083 },
+      { id: "nginx",      name: "Nginx (Web Server)",      hint: "Web server statis / reverse proxy",      port: 8088 },
+      { id: "nodejs",     name: "Node.js 22 (App)",        hint: "Built-in HTTP server + SQLite",          port: 3000 },
+      { id: "python",     name: "Python 3.12 (App)",       hint: "Built-in HTTP server + SQLite",          port: 8000 },
+      { id: "mysql",      name: "MySQL 8 (Database)",      hint: "Server database relasional",             port: 3306 },
+      { id: "mariadb",    name: "MariaDB 11 (Database)",   hint: "Database ringan (kompatibel MySQL)",     port: 3307 },
+      { id: "postgres",   name: "PostgreSQL 16 (DB)",      hint: "Database relasional modern",             port: 5432 },
+      { id: "redis",      name: "Redis 7 (Cache/Queue)",   hint: "In-memory cache & message broker",       port: 6379 },
+      { id: "wordpress",  name: "WordPress (Apache)",      hint: "Built-in Apache — butuh MariaDB/MySQL",  port: 8085 },
+      { id: "phpmyadmin", name: "phpMyAdmin (Opsional)",   hint: "Web UI opsional — butuh MySQL/MariaDB",  port: 8081 },
+      { id: "adminer",    name: "Adminer (Opsional)",      hint: "Web UI ringan untuk MySQL/Postgres",     port: 8082 },
+      { id: "n8n",        name: "n8n (Automation)",        hint: "Workflow automation (built-in UI)",      port: 5678 },
+      { id: "mailpit",    name: "Mailpit (Email Tester)",  hint: "SMTP & Web UI testing email lokal",      port: 8025 }
+    ];
+
+    let usedPorts = {};
+    let isEditMode = false;
+    let lockFolderName = false;
+
+    function showTab(name, btn) {
+      document.querySelectorAll("main section").forEach(s => s.classList.add("hidden"));
+      document.getElementById("tab-" + name).classList.remove("hidden");
+      document.querySelectorAll(".nav-btn").forEach(b => b.classList.remove("active"));
+      if (btn) btn.classList.add("active");
+      if (name === "containers") loadDockerPs();
+    }
+
+    async function refreshAll() {
+      const res = await fetch("/api/status");
+      const data = await res.json();
+      const h = data.host;
+
+      document.getElementById("stHost").textContent = h.hostname;
+      document.getElementById("stUptime").textContent = "Uptime: " + h.uptime + " • " + h.os;
+      document.getElementById("stDocker").textContent = h.dockerRunning ? ("v" + h.dockerVersion) : (h.dockerInstalled ? "Stopped" : "Not Installed");
+      document.getElementById("stDocker").style.color = h.dockerRunning ? "var(--green)" : "var(--red)";
+      document.getElementById("stRunning").textContent = h.runningContainers + " container aktif";
+      document.getElementById("stRam").textContent = h.memUsedMb + " / " + h.memTotalMb + " MB";
+      document.getElementById("stCpu").textContent = h.cpuCores + " CPU cores";
+      document.getElementById("stDisk").textContent = h.diskUsedGb + " / " + h.diskTotalGb + " GB";
+      document.getElementById("stArch").textContent = h.arch + " • Kernel " + h.kernel;
+
+      document.getElementById("sbStatus").textContent = h.dockerRunning ? "● Docker Running" : "○ Docker Stopped";
+      document.getElementById("sbStatus").style.color = h.dockerRunning ? "var(--green)" : "var(--amber)";
+      document.getElementById("sbHost").textContent = h.hostname + " (" + h.arch + ")";
+      document.getElementById("sbPath").textContent = h.containersDir;
+      document.getElementById("projDirSpan").textContent = h.containersDir;
+
+      // System Info tab
+      const firstIp = (h.lanIps && h.lanIps.length > 0) ? h.lanIps[0] : window.location.hostname;
+      document.getElementById("sysHost").textContent = h.hostname;
+      document.getElementById("sysOs").textContent = h.os;
+      document.getElementById("sysKernel").textContent = h.kernel + " (" + h.arch + ")";
+      document.getElementById("sysDocker").textContent = (h.dockerVersion ? "Docker " + h.dockerVersion : "—") + (h.composeVersion ? " / Compose " + h.composeVersion : "");
+      document.getElementById("sysPath").textContent = h.containersDir;
+      document.getElementById("sysUrls").textContent = (h.lanIps && h.lanIps.length ? h.lanIps.map(ip => `http://${ip}:${h.port}`).join("\n") : window.location.origin);
+      document.getElementById("sysRemoteCmd").textContent =
+        `# Jalankan di LiTer Android:\nexport DOCKER_HOST=ssh://user@${firstIp}\ndocker ps`;
+
+      const list = data.projects || [];
+      document.getElementById("projTitle").textContent = `PROJECTS & STACKS (${list.length})`;
+      const tbody = document.getElementById("projBody");
+      tbody.innerHTML = "";
+      if (list.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="5" style="color:var(--muted);text-align:center;padding:24px;">Belum ada project di ${esc(h.containersDir)}. Klik '+ Create Project' untuk mulai.</td></tr>`;
+      } else {
+        for (const p of list) {
+          const mods = p.hasCompose ? (p.images.join(", ") || "custom") : "(Empty Project — klik Edit untuk isi modul)";
+          const ports = p.ports.length ? p.ports.map(x => ":" + x).join(", ") : "—";
+          const badge = !p.hasCompose
+            ? `<span class="badge badge-empty">○ Empty Project</span>`
+            : (p.running ? `<span class="badge badge-run">● Running</span>` : `<span class="badge badge-stop">○ Stopped</span>`);
+          const openBtn = p.ports.length
+            ? `<button class="btn btn-sm" title="Buka di Browser" onclick="openInBrowser(${p.ports[0]})">🌐</button>`
+            : "";
+          const tr = document.createElement("tr");
+          tr.innerHTML = `
+            <td class="mono" style="font-weight:700;">${esc(p.name)}</td>
+            <td class="mono" style="color:${p.hasCompose ? 'var(--text)' : 'var(--muted)'};">${esc(mods)}</td>
+            <td class="mono" style="color:var(--blue);">${esc(ports)}</td>
+            <td>${badge}</td>
+            <td style="text-align:right;white-space:nowrap;">
+              <button class="btn btn-sm" onclick="openEditModal('${esc(p.name)}', ${p.hasCompose})">✏ Edit</button>
+              <button class="btn btn-sm" style="color:var(--green);" onclick="projectAction('${esc(p.name)}','up')">▶ Run</button>
+              <button class="btn btn-sm" style="color:var(--amber);" onclick="projectAction('${esc(p.name)}','down')">⏹ Stop</button>
+              <button class="btn btn-sm" title="Pull & Update" onclick="projectAction('${esc(p.name)}','pull')">⬇ Pull</button>
+              <button class="btn btn-sm" onclick="viewLogs('${esc(p.name)}')">📜 Logs</button>
+              ${openBtn}
+              <button class="btn btn-sm btn-danger" onclick="deleteProject('${esc(p.name)}')">🗑</button>
+            </td>`;
+          tbody.appendChild(tr);
+        }
+      }
+
+      const logText = (data.logs || []).join("\n");
+      const m = document.getElementById("logMini");
+      const f = document.getElementById("logFull");
+      m.textContent = logText; m.scrollTop = m.scrollHeight;
+      f.textContent = logText; f.scrollTop = f.scrollHeight;
+    }
+
+    async function loadDockerPs() {
+      const res = await fetch("/api/docker/ps");
+      const data = await res.json();
+      const body = document.getElementById("psBody");
+      body.innerHTML = "";
+      for (const c of (data.containers || [])) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td class="mono">${esc(c.name)}</td><td class="mono">${esc(c.image)}</td><td>${esc(c.status)}</td><td class="mono">${esc(c.ports)}</td><td class="mono" style="color:var(--green);">docker exec -it ${esc(c.name)} sh</td>`;
+        body.appendChild(tr);
+      }
+    }
+
+    async function dockerServiceAction(action) {
+      const res = await fetch("/api/docker/service", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action })
+      });
+      const data = await res.json();
+      if (!data.ok && data.output) alert(data.output);
+      await refreshAll();
+    }
+
+    function openInBrowser(port) {
+      window.open(`http://${window.location.hostname}:${port}`, "_blank");
+    }
+
+    async function projectAction(name, action) {
+      const res = await fetch(`/api/projects/${name}/${action}`, { method: "POST" });
+      const data = await res.json();
+      if (!data.ok && data.output) alert(data.output);
+      await refreshAll();
+    }
+
+    async function viewLogs(name) {
+      const res = await fetch(`/api/projects/${name}/logs`);
+      const data = await res.json();
+      document.getElementById("logsTitle").textContent = "Logs — " + name;
+      document.getElementById("logsOutput").textContent = data.logs || "(No logs)";
+      document.getElementById("logsBackdrop").classList.add("open");
+    }
+
+    async function deleteProject(name) {
+      if (!confirm(`Hapus project '${name}' dan hentikan containernya?`)) return;
+      await fetch(`/api/projects/${name}`, { method: "DELETE" });
+      await refreshAll();
+    }
+
+    async function pruneDocker() {
+      if (!confirm("Jalankan 'docker system prune -af' untuk membersihkan image/cache tidak terpakai?")) return;
+      await fetch("/api/docker/prune", { method: "POST" });
+      await refreshAll();
+    }
+
+    function buildModuleChecklist() {
+      const list = document.getElementById("modList");
+      list.innerHTML = "";
+      for (const m of MODULES) {
+        const div = document.createElement("div");
+        div.className = "mod-item";
+        div.innerHTML = `
+          <label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer;flex:1;">
+            <input type="checkbox" id="chk_${m.id}" ${m.checked ? "checked" : ""} onchange="onModToggle('${m.id}')" style="margin-top:3px;" />
+            <div>
+              <div class="mod-name">${esc(m.name)}</div>
+              <div class="mod-hint">${esc(m.hint)}</div>
+            </div>
+          </label>
+          <input type="number" id="port_${m.id}" class="port-input mono" min="1" max="65535" value="${m.port}" ${m.checked ? "" : "disabled"} oninput="regenYaml()" />
+        `;
+        list.appendChild(div);
+      }
+    }
+
+    function onModToggle(id) {
+      document.getElementById("port_" + id).disabled = !document.getElementById("chk_" + id).checked;
+      regenYaml();
+    }
+
+    async function openCreateModal() {
+      isEditMode = false;
+      lockFolderName = false;
+      document.getElementById("modalTitle").textContent = "Create Project (Pilih Multi-Modul Docker)";
+      document.getElementById("presetRow").classList.remove("hidden");
+      document.getElementById("inpName").readOnly = false;
+      document.getElementById("inpName").value = "my-project";
+      buildModuleChecklist();
+
+      const res = await fetch("/api/ports");
+      usedPorts = (await res.json()).used || {};
+      const taken = new Set(Object.keys(usedPorts).map(Number));
+      for (const m of MODULES) {
+        let p = m.port;
+        while (taken.has(p) && p < 65535) p++;
+        document.getElementById("port_" + m.id).value = p;
+        taken.add(p);
+      }
+      regenYaml();
+      document.getElementById("modalBackdrop").classList.add("open");
+    }
+
+    async function openEditModal(name, hasCompose) {
+      const resPorts = await fetch("/api/ports?exclude=" + encodeURIComponent(name));
+      usedPorts = (await resPorts.json()).used || {};
+
+      const resProj = await fetch("/api/projects/" + encodeURIComponent(name));
+      const proj = await resProj.json();
+
+      lockFolderName = true;
+      isEditMode = hasCompose && !!proj.yaml.trim();
+      buildModuleChecklist();
+      document.getElementById("inpName").value = name;
+      document.getElementById("inpName").readOnly = true;
+
+      if (isEditMode) {
+        document.getElementById("modalTitle").textContent = "Edit Project — " + name;
+        document.getElementById("presetRow").classList.add("hidden");
+        for (const m of MODULES) {
+          document.getElementById("chk_" + m.id).checked = false;
+          document.getElementById("chk_" + m.id).disabled = true;
+          document.getElementById("port_" + m.id).disabled = true;
+        }
+        document.getElementById("inpYaml").value = proj.yaml;
+        document.getElementById("depHint").textContent = "";
+        validatePorts();
+      } else {
+        document.getElementById("modalTitle").textContent = "Setup Empty Project — " + name;
+        document.getElementById("presetRow").classList.remove("hidden");
+        regenYaml();
+      }
+      document.getElementById("modalBackdrop").classList.add("open");
+    }
+
+    function closeModal() { document.getElementById("modalBackdrop").classList.remove("open"); }
+
+    function applyPreset(ids, suggestedName) {
+      const set = new Set(ids);
+      for (const m of MODULES) {
+        const on = set.has(m.id);
+        document.getElementById("chk_" + m.id).checked = on;
+        document.getElementById("port_" + m.id).disabled = !on;
+      }
+      if (!lockFolderName && suggestedName) document.getElementById("inpName").value = suggestedName;
+      regenYaml();
+    }
+
+    function regenYaml() {
+      if (isEditMode) return;
+      const proj = (document.getElementById("inpName").value || "my-project").trim().toLowerCase().replace(/[^a-z0-9\-_]/g, "") || "my-project";
+      const dbName = (document.getElementById("inpDbName").value || "app_db").trim();
+      const dbPass = (document.getElementById("inpDbPass").value || "liter123").trim();
+      const selected = MODULES.filter(m => document.getElementById("chk_" + m.id).checked);
+      const ids = new Set(selected.map(m => m.id));
+
+      const depEl = document.getElementById("depHint");
+      const hasSql = ids.has("mysql") || ids.has("mariadb");
+      const hasAnyDb = hasSql || ids.has("postgres");
+      const hasApp = ids.has("php") || ids.has("nodejs") || ids.has("python");
+      if (ids.has("wordpress") && !hasSql) {
+        depEl.style.color = "var(--amber)";
+        depEl.textContent = "💡 WordPress membutuhkan database — centang MariaDB 11 atau MySQL 8!";
+      } else if (ids.has("phpmyadmin") && !hasSql) {
+        depEl.style.color = "var(--amber)";
+        depEl.textContent = "💡 phpMyAdmin membutuhkan MySQL 8 atau MariaDB 11.";
+      } else if (ids.has("adminer") && !hasAnyDb) {
+        depEl.style.color = "var(--amber)";
+        depEl.textContent = "💡 Adminer adalah UI database — centang MySQL, MariaDB, atau PostgreSQL.";
+      } else if (ids.has("sqliteweb") && !hasApp) {
+        depEl.style.color = "var(--amber)";
+        depEl.textContent = "💡 SQLite berbasis file (.db) — pasangkan dengan PHP, Node.js, atau Python.";
+      } else if (selected.length > 0) {
+        depEl.style.color = "var(--green)";
+        depEl.textContent = `✓ Kombinasi siap dijalankan (${selected.length} service dalam 1 network app-net).`;
+      } else {
+        depEl.textContent = "";
+      }
+
+      if (selected.length === 0) {
+        document.getElementById("inpYaml").value = "# Centang minimal 1 modul di kiri atau pilih Quick Preset.";
+        validatePorts();
+        return;
+      }
+
+      const linkedDb = ids.has("mysql") ? "mysql" : (ids.has("mariadb") ? "mariadb" : null);
+      let out = "services:\n";
+      for (const m of selected) {
+        const port = parseInt(document.getElementById("port_" + m.id).value, 10) || m.port;
+        const cname = `liter-${proj}-${m.id}`;
+        if (m.id === "php") {
+          out += `  php:\n    image: php:8.3-apache\n    container_name: ${cname}\n    restart: unless-stopped\n    ports:\n      - "${port}:80"\n    volumes:\n      - ./app:/var/www/html\n      - ./data:/var/www/data\n    networks: [app-net]\n\n`;
+        } else if (m.id === "sqliteweb") {
+          out += `  sqliteweb:\n    image: coleifer/sqlite-web:latest\n    container_name: ${cname}\n    restart: unless-stopped\n    environment:\n      SQLITE_DATABASE: "database.sqlite"\n    ports:\n      - "${port}:8080"\n    volumes:\n      - ./data:/data\n    networks: [app-net]\n\n`;
+        } else if (m.id === "nginx") {
+          out += `  nginx:\n    image: nginx:alpine\n    container_name: ${cname}\n    restart: unless-stopped\n    ports:\n      - "${port}:80"\n    volumes:\n      - ./html:/usr/share/nginx/html\n    networks: [app-net]\n\n`;
+        } else if (m.id === "nodejs") {
+          out += `  nodejs:\n    image: node:22-alpine\n    container_name: ${cname}\n    working_dir: /app\n    command: ["sh", "-c", "node -e \\"require('http').createServer((req,res)=>res.end('LiTer Node.js Ready!')).listen(3000)\\""]\n    restart: unless-stopped\n    ports:\n      - "${port}:3000"\n    volumes:\n      - ./app:/app\n      - ./data:/data\n    networks: [app-net]\n\n`;
+        } else if (m.id === "python") {
+          out += `  python:\n    image: python:3.12-alpine\n    container_name: ${cname}\n    working_dir: /app\n    command: ["python", "-m", "http.server", "8000"]\n    restart: unless-stopped\n    ports:\n      - "${port}:8000"\n    volumes:\n      - ./app:/app\n      - ./data:/data\n    networks: [app-net]\n\n`;
+        } else if (m.id === "mysql") {
+          out += `  mysql:\n    image: mysql:8\n    container_name: ${cname}\n    restart: unless-stopped\n    environment:\n      MYSQL_ROOT_PASSWORD: "${dbPass}"\n      MYSQL_DATABASE: "${dbName}"\n    ports:\n      - "${port}:3306"\n    volumes:\n      - ./data/mysql:/var/lib/mysql\n    networks: [app-net]\n\n`;
+        } else if (m.id === "mariadb") {
+          out += `  mariadb:\n    image: mariadb:11\n    container_name: ${cname}\n    restart: unless-stopped\n    environment:\n      MARIADB_ROOT_PASSWORD: "${dbPass}"\n      MARIADB_DATABASE: "${dbName}"\n    ports:\n      - "${port}:3306"\n    volumes:\n      - ./data/mariadb:/var/lib/mysql\n    networks: [app-net]\n\n`;
+        } else if (m.id === "postgres") {
+          out += `  postgres:\n    image: postgres:16-alpine\n    container_name: ${cname}\n    restart: unless-stopped\n    environment:\n      POSTGRES_USER: "postgres"\n      POSTGRES_PASSWORD: "${dbPass}"\n      POSTGRES_DB: "${dbName}"\n    ports:\n      - "${port}:5432"\n    volumes:\n      - ./data/postgres:/var/lib/postgresql/data\n    networks: [app-net]\n\n`;
+        } else if (m.id === "redis") {
+          out += `  redis:\n    image: redis:7-alpine\n    container_name: ${cname}\n    command: ["redis-server", "--appendonly", "yes"]\n    restart: unless-stopped\n    ports:\n      - "${port}:6379"\n    volumes:\n      - ./data/redis:/data\n    networks: [app-net]\n\n`;
+        } else if (m.id === "phpmyadmin") {
+          out += `  phpmyadmin:\n    image: phpmyadmin:latest\n    container_name: ${cname}\n    restart: unless-stopped\n` +
+            (linkedDb ? `    depends_on: [${linkedDb}]\n    environment:\n      PMA_HOST: "${linkedDb}"\n      PMA_ARBITRARY: "1"\n` : `    environment:\n      PMA_ARBITRARY: "1"\n`) +
+            `    ports:\n      - "${port}:80"\n    networks: [app-net]\n\n`;
+        } else if (m.id === "adminer") {
+          out += `  adminer:\n    image: adminer:latest\n    container_name: ${cname}\n    restart: unless-stopped\n    ports:\n      - "${port}:8080"\n    networks: [app-net]\n\n`;
+        } else if (m.id === "wordpress") {
+          out += `  wordpress:\n    image: wordpress:latest\n    container_name: ${cname}\n    restart: unless-stopped\n` +
+            (linkedDb ? `    depends_on: [${linkedDb}]\n    environment:\n      WORDPRESS_DB_HOST: "${linkedDb}:3306"\n      WORDPRESS_DB_USER: "root"\n      WORDPRESS_DB_PASSWORD: "${dbPass}"\n      WORDPRESS_DB_NAME: "${dbName}"\n` : "") +
+            `    ports:\n      - "${port}:80"\n    volumes:\n      - ./wp_html:/var/www/html\n    networks: [app-net]\n\n`;
+        } else if (m.id === "n8n") {
+          out += `  n8n:\n    image: n8nio/n8n:latest\n    container_name: ${cname}\n    restart: unless-stopped\n    ports:\n      - "${port}:5678"\n    volumes:\n      - ./data/n8n:/home/node/.n8n\n    networks: [app-net]\n\n`;
+        } else if (m.id === "mailpit") {
+          out += `  mailpit:\n    image: axllent/mailpit:latest\n    container_name: ${cname}\n    restart: unless-stopped\n    ports:\n      - "${port}:8025"\n      - "1025:1025"\n    networks: [app-net]\n\n`;
+        }
+      }
+      out += "networks:\n  app-net:\n    driver: bridge\n";
+      document.getElementById("inpYaml").value = out;
+      validatePorts();
+    }
+
+    function validatePorts() {
+      const conflicts = [];
+      if (isEditMode) {
+        const text = document.getElementById("inpYaml").value || "";
+        for (const m of text.matchAll(/["']?(\d+):\d+["']?/g)) {
+          const p = m[1];
+          if (usedPorts[p]) conflicts.push(`Port ${p} sudah dipakai project '${usedPorts[p]}'`);
+        }
+      } else {
+        const seen = {};
+        for (const m of MODULES) {
+          const chk = document.getElementById("chk_" + m.id);
+          const inp = document.getElementById("port_" + m.id);
+          inp.classList.remove("port-bad");
+          if (!chk.checked) continue;
+          const p = String(parseInt(inp.value, 10) || 0);
+          if (usedPorts[p]) {
+            conflicts.push(`Port ${p} (${m.id}) sudah dipakai '${usedPorts[p]}'`);
+            inp.classList.add("port-bad");
+          } else if (seen[p]) {
+            conflicts.push(`Port ${p} bentrok antara ${seen[p]} & ${m.id}`);
+            inp.classList.add("port-bad");
+          } else {
+            seen[p] = m.id;
+          }
+        }
+      }
+      const el = document.getElementById("portWarn");
+      if (conflicts.length > 0) {
+        el.style.color = "var(--red)";
+        el.textContent = "⚠ " + conflicts[0];
+      } else if (Object.keys(usedPorts).length > 0) {
+        el.style.color = "var(--green)";
+        el.textContent = `✓ Semua port aman (tidak bentrok dengan ${Object.keys(usedPorts).length} port lain).`;
+      } else {
+        el.textContent = "";
+      }
+      return conflicts;
+    }
+
+    async function submitProject(runNow) {
+      const name = (document.getElementById("inpName").value || "").trim().toLowerCase().replace(/[^a-z0-9\-_]/g, "");
+      const yaml = document.getElementById("inpYaml").value;
+      if (!name || !yaml || yaml.trim().startsWith("#")) {
+        alert("Lengkapi nama project dan pilih minimal 1 modul.");
+        return;
+      }
+      const conflicts = validatePorts();
+      if (conflicts.length > 0 && !confirm("Terdeteksi bentrok port:\n" + conflicts.join("\n") + "\n\nTetap simpan?")) {
+        return;
+      }
+      const helpers = isEditMode ? {} : {
+        nginx: document.getElementById("chk_nginx").checked,
+        php: document.getElementById("chk_php").checked,
+        sqlite: document.getElementById("chk_sqliteweb").checked,
+        appDir: document.getElementById("chk_nodejs").checked || document.getElementById("chk_python").checked
+      };
+      closeModal();
+      const res = await fetch("/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, yaml, run: runNow, helpers })
+      });
+      const data = await res.json();
+      if (!data.ok && (data.error || data.output)) alert(data.error || data.output);
+      await refreshAll();
+    }
+
+    function esc(s) {
+      return String(s || "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+    }
+
+    refreshAll();
+    setInterval(refreshAll, 8000);
+  </script>
+</body>
+</html>

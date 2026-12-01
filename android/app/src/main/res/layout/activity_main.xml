@@ -1,0 +1,166 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/term_bg"
+    android:fitsSystemWindows="true"
+    android:orientation="vertical">
+
+    <!-- Minimal Linux Desktop Terminal Tab Bar -->
+    <LinearLayout
+        android:id="@+id/tabBarContainer"
+        android:layout_width="match_parent"
+        android:layout_height="36dp"
+        android:background="@color/bar_bg"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <HorizontalScrollView
+            android:id="@+id/tabScrollView"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:fillViewport="false"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:id="@+id/tabContainer"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
+
+        <TextView
+            android:id="@+id/btnNewTab"
+            android:layout_width="34dp"
+            android:layout_height="match_parent"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/new_tab"
+            android:fontFamily="monospace"
+            android:gravity="center"
+            android:text="+"
+            android:textColor="@color/tab_text_active"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+
+        <View
+            android:layout_width="1dp"
+            android:layout_height="18dp"
+            android:background="@color/bar_divider" />
+
+        <TextView
+            android:id="@+id/btnQuickPaste"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/paste"
+            android:fontFamily="monospace"
+            android:gravity="center"
+            android:paddingHorizontal="9dp"
+            android:text="PASTE"
+            android:textColor="@color/accent_green"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnToggleKeys"
+            android:layout_width="32dp"
+            android:layout_height="match_parent"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/toggle_keys"
+            android:fontFamily="monospace"
+            android:gravity="center"
+            android:text="⌨"
+            android:textColor="@color/tab_text_inactive"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="@color/bar_divider" />
+
+    <!-- Main Full-Bleed Linux Terminal Viewport -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:background="@color/term_bg">
+
+        <com.termux.view.TerminalView
+            android:id="@+id/terminalView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:focusable="true"
+            android:focusableInTouchMode="true" />
+
+        <!-- Terminal-styled bootstrap console overlay (shown only on first run) -->
+        <LinearLayout
+            android:id="@+id/bootstrapOverlay"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@color/term_bg"
+            android:orientation="vertical"
+            android:padding="12dp"
+            android:visibility="gone">
+
+            <ProgressBar
+                android:id="@+id/bootstrapProgress"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="4dp"
+                android:layout_marginBottom="10dp"
+                android:indeterminate="false"
+                android:max="100"
+                android:progressTint="@color/accent_green" />
+
+            <ScrollView
+                android:id="@+id/bootstrapLogScroll"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1">
+
+                <TextView
+                    android:id="@+id/bootstrapLogText"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:lineSpacingExtra="2dp"
+                    android:textColor="@color/term_fg"
+                    android:textIsSelectable="true"
+                    android:textSize="12sp" />
+            </ScrollView>
+
+            <TextView
+                android:id="@+id/btnRetryBootstrap"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:background="@color/key_bg"
+                android:fontFamily="monospace"
+                android:paddingHorizontal="14dp"
+                android:paddingVertical="8dp"
+                android:text="[ RETRY BOOTSTRAP ]"
+                android:textColor="@color/accent_green"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+        </LinearLayout>
+    </FrameLayout>
+
+    <View
+        android:id="@+id/extraKeysDivider"
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="@color/bar_divider" />
+
+    <!-- Compact Linux Terminal Extra Keys Bar -->
+    <LinearLayout
+        android:id="@+id/extraKeysContainer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/bar_bg"
+        android:orientation="vertical"
+        android:paddingVertical="2dp" />
+
+</LinearLayout>

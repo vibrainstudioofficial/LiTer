@@ -1,0 +1,2006 @@
+// LiTer — Linux Terminal for Windows (Alpine WSL2 + Native Docker Engine)
+// Single-file standalone Dashboard GUI + CLI manager. License: GNU GPLv3.
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Net;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+namespace LiTerWindows
+{
+    internal static class Program
+    {
+        internal const string DistroName = "LiTer";
+        internal const string TaskName = "LiTer-Docker-Autostart";
+        internal const string FallbackAlpineUrl =
+            "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/alpine-minirootfs-3.21.3-x86_64.tar.gz";
+
+        internal static readonly string AppDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
+        internal static readonly string WslDir = Path.Combine(AppDir, "wsl");
+        internal static readonly string ContainersDir = Path.Combine(AppDir, "containers");
+        internal static readonly string CacheDir = Path.Combine(AppDir, "cache");
+
+        internal static string ToWslPath(string winPath)
+        {
+            if (string.IsNullOrEmpty(winPath) || winPath.Length < 2 || winPath[1] != ':')
+                return "/root";
+            char drive = char.ToLowerInvariant(winPath[0]);
+            string rest = winPath.Substring(2).Replace('\\', '/');
+            return "/mnt/" + drive + rest;
+        }
+
+        [STAThread]
+        private static int Main(string[] args)
+        {
+            NativeUi.EnableHighDpi();
+            ServicePointManager.SecurityProtocol =
+                SecurityProtocolType.Tls12 | (SecurityProtocolType)3072;
+
+            // CLI mode when arguments are passed (e.g. LiTer.exe stop / status / autostart on)
+            if (args.Length > 0)
+            {
+                return RunCli(args);
+            }
+
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.Run(new DashboardForm());
+            return 0;
+        }
+
+        private static int RunCli(string[] args)
+        {
+            string cmd = args[0].Trim().ToLowerInvariant();
+            try
+            {
+                switch (cmd)
+                {
+                    case "stop":
+                        return LiTerEngine.StopDistro(null);
+                    case "autostart":
+                        string mode = args.Length > 1 ? args[1].Trim().ToLowerInvariant() : "";
+                        if (mode == "on" || mode == "enable") return LiTerEngine.SetAutostart(true, null);
+                        if (mode == "off" || mode == "disable") return LiTerEngine.SetAutostart(false, null);
+                        return 1;
+                    case "uninstall":
+                        return LiTerEngine.UninstallDistro(null);
+                    default:
+                        return 0;
+                }
+            }
+            catch
+            {
+                return 1;
+            }
+        }
+    }
+
+    internal sealed class DashboardForm : Form
+    {
+        private Label lblDistroVal;
+        private Label lblDockerVal;
+        private Label lblAutostartVal;
+        private Label lblDiskVal;
+        private Label lblSidebarStatus;
+        private Label lblDataPath;
+        private Label lblProjectCount;
+
+        // Sidebar nav
+        private ModernButton navDashboard;
+        private ModernButton navConsole;
+        private ModernButton navSettings;
+
+        // Pages
+        private Panel pageDashboard;
+        private Panel pageConsole;
+        private Panel pageSettings;
+
+        // Quick & engine controls
+        private ModernButton btnStartAll;
+        private ModernButton btnOpenTerminal;
+        private ModernButton btnOpenContainers;
+        private ModernButton btnDockerPs;
+        private ModernButton btnStopVm;
+        private ModernButton btnRefresh;
+
+        // Settings controls
+        private ModernButton btnAutostart;
+        private ModernButton btnEditWslConfig;
+        private ModernButton btnPrune;
+        private ModernButton btnInstall;
+        private ModernButton btnUninstall;
+
+        // Container Manager controls (Modern Dark DataGridView)
+        private DataGridView gridStacks;
+        private ModernButton btnStackAdd;
+        private ModernButton btnStackEdit;
+        private ModernButton btnStackRun;
+        private ModernButton btnStackStop;
+        private ModernButton btnStackBrowser;
+        private ModernButton btnStackDelete;
+
+        // Mini log on Dashboard + Full log on Console tab
+        private TextBox txtLogMini;
+        private TextBox txtLogFull;
+
+        private bool busy;
+        private bool isInstalled;
+        private bool isAutostartOn;
+        private List<StackInfo> currentStacks = new List<StackInfo>();
+
+        public DashboardForm()
+        {
+            Text = "LiTer — Linux Terminal & Docker Homelab";
+            Size = new Size(1160, 760);
+            MinimumSize = new Size(1040, 680);
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = Theme.BgWindow;
+            ForeColor = Theme.TextPrimary;
+            Font = new Font("Segoe UI", 9.5f);
+            DoubleBuffered = true;
+
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+            Directory.CreateDirectory(Program.WslDir);
+            Directory.CreateDirectory(Program.ContainersDir);
+
+            BuildUi();
+            HandleCreated += (s, e) => NativeUi.ApplyDarkTitleBar(Handle);
+            Shown += async (s, e) =>
+            {
+                NativeUi.ApplyDarkTitleBar(Handle);
+                await RefreshStatusAsync();
+            };
+        }
+
+        private void BuildUi()
+        {
+            // 1. Left Modern Sidebar (248px so labels never clip at 125%/150% DPI)
+            var sidebar = new Panel
+            {
+                Dock = DockStyle.Left,
+                Width = 248,
+                BackColor = Theme.BgSidebar,
+                Padding = new Padding(14, 16, 14, 16)
+            };
+            sidebar.Paint += (s, e) =>
+            {
+                using (var pen = new Pen(Theme.BorderSubtle, 1f))
+                    e.Graphics.DrawLine(pen, sidebar.Width - 1, 0, sidebar.Width - 1, sidebar.Height);
+            };
+
+            // Brand header inside sidebar
+            var lblBrand = new Label
+            {
+                Text = ">_ LiTer",
+                Font = new Font("Consolas", 19f, FontStyle.Bold),
+                ForeColor = Theme.AccentGreen,
+                AutoSize = true,
+                Location = new Point(16, 14)
+            };
+
+            var lblTag = new Label
+            {
+                Text = "Alpine WSL2 • Docker Host",
+                Font = new Font("Segoe UI", 8.2f),
+                ForeColor = Theme.TextMuted,
+                AutoSize = true,
+                Location = new Point(18, 52)
+            };
+
+            navDashboard = MakeNavBtn("▣   Dashboard & Projects", 90, true);
+            navDashboard.Click += (s, e) => ShowPage("dashboard");
+
+            navConsole = MakeNavBtn("⌘   Activity Console", 134, false);
+            navConsole.Click += (s, e) => ShowPage("console");
+
+            navSettings = MakeNavBtn("⚙   Settings & WSL2", 178, false);
+            navSettings.Click += (s, e) => ShowPage("settings");
+
+            // Sidebar bottom quick-engine card
+            var engineCard = new RoundedPanel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 166,
+                FillColor = Theme.BgCard,
+                BorderColor = Theme.BorderSubtle,
+                Padding = new Padding(12, 10, 12, 10)
+            };
+
+            lblSidebarStatus = new Label
+            {
+                Text = "● Checking engine...",
+                ForeColor = Theme.TextMuted,
+                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                Location = new Point(12, 10),
+                Size = new Size(196, 20)
+            };
+
+            btnStartAll = MakeModernBtn("▶  Start All", Theme.AccentGreenBg, Color.FromArgb(46, 160, 67), Color.White, 196, 34);
+            btnStartAll.BorderColor = Color.Transparent;
+            btnStartAll.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
+            btnStartAll.Location = new Point(12, 36);
+            btnStartAll.Click += async (s, e) => await OnStartAllAsync();
+
+            btnOpenTerminal = MakeModernBtn(">_  Open Terminal", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentGreen, 196, 34);
+            btnOpenTerminal.Font = new Font("Consolas", 9f, FontStyle.Bold);
+            btnOpenTerminal.Location = new Point(12, 78);
+            btnOpenTerminal.Click += async (s, e) => await OnOpenTerminalAsync();
+
+            btnStopVm = MakeModernBtn("⏹  Stop All (0 MB)", Color.FromArgb(52, 36, 22), Color.FromArgb(72, 48, 28), Theme.AccentAmber, 196, 34);
+            btnStopVm.Location = new Point(12, 120);
+            btnStopVm.Click += async (s, e) => await OnStopVmAsync();
+
+            engineCard.Controls.AddRange(new Control[] { lblSidebarStatus, btnStartAll, btnOpenTerminal, btnStopVm });
+            sidebar.Controls.AddRange(new Control[] { lblBrand, lblTag, navDashboard, navConsole, navSettings, engineCard });
+
+            // 2. Right Main Content Container
+            var contentHost = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Theme.BgWindow,
+                Padding = new Padding(22, 16, 22, 18)
+            };
+
+            // Top bar inside content
+            var topBar = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 46,
+                BackColor = Theme.BgWindow
+            };
+
+            var lblPageHeading = new Label
+            {
+                Text = "Managed Docker Homelab",
+                Font = new Font("Segoe UI", 14f, FontStyle.Bold),
+                ForeColor = Theme.TextPrimary,
+                AutoSize = true,
+                Location = new Point(0, 4)
+            };
+
+            var topRightFlow = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Right,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                FlowDirection = FlowDirection.RightToLeft,
+                WrapContents = false,
+                Padding = new Padding(0, 4, 0, 0)
+            };
+
+            btnRefresh = MakeModernBtn("↻  Refresh", Theme.BtnSurface, Theme.BgCardHover, Theme.TextPrimary, 108, 34);
+            btnRefresh.Click += async (s, e) => await RefreshStatusAsync();
+
+            btnDockerPs = MakeModernBtn("🐳  Docker PS", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentBlue, 126, 34);
+            btnDockerPs.Margin = new Padding(0, 0, 8, 0);
+            btnDockerPs.Click += async (s, e) => await OnCheckDockerAsync();
+
+            btnOpenContainers = MakeModernBtn("📂  Containers", Theme.BtnSurface, Theme.BgCardHover, Theme.TextPrimary, 134, 34);
+            btnOpenContainers.Margin = new Padding(0, 0, 8, 0);
+            btnOpenContainers.Click += (s, e) => OnOpenContainersFolder();
+
+            topRightFlow.Controls.AddRange(new Control[] { btnRefresh, btnDockerPs, btnOpenContainers });
+            topBar.Controls.Add(lblPageHeading);
+            topBar.Controls.Add(topRightFlow);
+
+            // Build the 3 pages
+            pageDashboard = BuildDashboardPage();
+            pageConsole = BuildConsolePage();
+            pageSettings = BuildSettingsPage();
+
+            var pagesContainer = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Theme.BgWindow,
+                Padding = new Padding(0, 8, 0, 0)
+            };
+            pagesContainer.Controls.Add(pageSettings);
+            pagesContainer.Controls.Add(pageConsole);
+            pagesContainer.Controls.Add(pageDashboard);
+
+            contentHost.Controls.Add(pagesContainer);
+            contentHost.Controls.Add(topBar);
+
+            Controls.Add(contentHost);
+            Controls.Add(sidebar);
+
+            ShowPage("dashboard");
+            AppendLog("LiTer Dashboard siap. Folder project: " + Program.ContainersDir);
+            AppendLog("Klik '+ Create Project' untuk membuat stack multi-modul, atau '▶ Start All' untuk menyalakan Docker Engine.");
+        }
+
+        private Panel BuildDashboardPage()
+        {
+            var page = new Panel { Dock = DockStyle.Fill, BackColor = Theme.BgWindow };
+
+            // 1. 4 Stat Cards with colored top accent strips
+            var statGrid = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                Height = 86,
+                ColumnCount = 4,
+                RowCount = 1,
+                BackColor = Theme.BgWindow
+            };
+            for (int i = 0; i < 4; i++) statGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
+
+            statGrid.Controls.Add(MakeStatCard("WSL2 DISTRO", Theme.AccentGreen, out lblDistroVal), 0, 0);
+            statGrid.Controls.Add(MakeStatCard("DOCKER ENGINE", Theme.AccentBlue, out lblDockerVal), 1, 0);
+            statGrid.Controls.Add(MakeStatCard("AUTOSTART", Theme.AccentPurple, out lblAutostartVal), 2, 0);
+            statGrid.Controls.Add(MakeStatCard("DISK (VHDX)", Theme.AccentAmber, out lblDiskVal), 3, 0);
+
+            // 2. Projects / Container Manager Rounded Card (separate title row & toolbar row so text NEVER overlaps)
+            var projectsCard = new RoundedPanel
+            {
+                Dock = DockStyle.Fill,
+                FillColor = Theme.BgCard,
+                BorderColor = Theme.BorderSubtle,
+                Padding = new Padding(16, 12, 16, 14)
+            };
+
+            var projTitleRow = new Panel { Dock = DockStyle.Top, Height = 26, BackColor = Theme.BgCard };
+            lblProjectCount = new Label
+            {
+                Text = "PROJECTS & CONTAINERS",
+                UseMnemonic = false,
+                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+                ForeColor = Theme.TextPrimary,
+                AutoSize = true,
+                Location = new Point(0, 2)
+            };
+            projTitleRow.Controls.Add(lblProjectCount);
+
+            var projToolbar = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                Height = 42,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                BackColor = Theme.BgCard,
+                Padding = new Padding(0, 4, 0, 6)
+            };
+
+            btnStackAdd = MakeModernBtn("+ Create Project", Theme.AccentGreenBg, Color.FromArgb(46, 160, 67), Color.White, 150, 32);
+            btnStackAdd.BorderColor = Color.Transparent;
+            btnStackAdd.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
+            btnStackAdd.FitText(28);
+            btnStackAdd.Margin = new Padding(0, 0, 8, 0);
+            btnStackAdd.Click += async (s, e) => await OnAddStackAsync();
+
+            btnStackEdit = MakeModernBtn("✏ Edit", Theme.BtnSurface, Theme.BgCardHover, Theme.TextPrimary, 84, 32);
+            btnStackEdit.Margin = new Padding(0, 0, 8, 0);
+            btnStackEdit.Click += async (s, e) => await OnEditStackAsync();
+
+            btnStackRun = MakeModernBtn("▶ Run", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentGreen, 84, 32);
+            btnStackRun.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
+            btnStackRun.Margin = new Padding(0, 0, 8, 0);
+            btnStackRun.Click += async (s, e) => await OnRunStackAsync();
+
+            btnStackStop = MakeModernBtn("⏹ Stop", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentAmber, 84, 32);
+            btnStackStop.Margin = new Padding(0, 0, 8, 0);
+            btnStackStop.Click += async (s, e) => await OnStopStackAsync();
+
+            btnStackBrowser = MakeModernBtn("🌐 Open", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentBlue, 92, 32);
+            btnStackBrowser.Margin = new Padding(0, 0, 8, 0);
+            btnStackBrowser.Click += (s, e) => OnOpenStackBrowser();
+
+            btnStackDelete = MakeModernBtn("🗑 Hapus", Color.FromArgb(58, 26, 34), Color.FromArgb(80, 34, 44), Theme.AccentRed, 96, 32);
+            btnStackDelete.Click += async (s, e) => await OnDeleteStackAsync();
+
+            projToolbar.Controls.AddRange(new Control[] {
+                btnStackAdd, btnStackEdit, btnStackRun, btnStackStop, btnStackBrowser, btnStackDelete
+            });
+
+            gridStacks = CreateModernDarkGrid();
+            gridStacks.CellDoubleClick += async (s, e) => { if (e.RowIndex >= 0) await OnEditStackAsync(); };
+
+            projectsCard.Controls.Add(gridStacks);
+            projectsCard.Controls.Add(projToolbar);
+            projectsCard.Controls.Add(projTitleRow);
+
+            // 3. Compact Live Activity Log at Bottom
+            var miniLogCard = new RoundedPanel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 138,
+                FillColor = Theme.BgCard,
+                BorderColor = Theme.BorderSubtle,
+                Padding = new Padding(14, 8, 14, 10)
+            };
+
+            var lblMiniLog = new Label
+            {
+                Text = "RECENT ACTIVITY",
+                Dock = DockStyle.Top,
+                Height = 20,
+                ForeColor = Theme.TextMuted,
+                Font = new Font("Segoe UI", 7.8f, FontStyle.Bold)
+            };
+
+            txtLogMini = new TextBox
+            {
+                Dock = DockStyle.Fill,
+                Multiline = true,
+                ReadOnly = true,
+                ScrollBars = ScrollBars.Vertical,
+                BackColor = Theme.BgInput,
+                ForeColor = Color.FromArgb(196, 206, 236),
+                BorderStyle = BorderStyle.None,
+                Font = new Font("Consolas", 8.8f)
+            };
+
+            miniLogCard.Controls.Add(txtLogMini);
+            miniLogCard.Controls.Add(lblMiniLog);
+
+            var wrapProjects = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0, 12, 0, 12), BackColor = Theme.BgWindow };
+            wrapProjects.Controls.Add(projectsCard);
+
+            page.Controls.Add(wrapProjects);
+            page.Controls.Add(miniLogCard);
+            page.Controls.Add(statGrid);
+            return page;
+        }
+
+        private Panel BuildConsolePage()
+        {
+            var page = new Panel { Dock = DockStyle.Fill, BackColor = Theme.BgWindow };
+            var card = new RoundedPanel
+            {
+                Dock = DockStyle.Fill,
+                FillColor = Theme.BgCard,
+                BorderColor = Theme.BorderSubtle,
+                Padding = new Padding(16, 12, 16, 14)
+            };
+
+            var hdr = new Panel { Dock = DockStyle.Top, Height = 36, BackColor = Theme.BgCard };
+            var lbl = new Label
+            {
+                Text = "LIVE ENGINE & DOCKER ACTIVITY CONSOLE",
+                ForeColor = Theme.TextPrimary,
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                AutoSize = true,
+                Location = new Point(0, 8)
+            };
+            var btnClear = MakeModernBtn("Clear Log", Theme.BtnSurface, Theme.BgCardHover, Theme.TextMuted, 90, 28);
+            btnClear.Dock = DockStyle.Right;
+            btnClear.Click += (s, e) => { txtLogMini.Clear(); txtLogFull.Clear(); };
+
+            hdr.Controls.Add(lbl);
+            hdr.Controls.Add(btnClear);
+
+            txtLogFull = new TextBox
+            {
+                Dock = DockStyle.Fill,
+                Multiline = true,
+                ReadOnly = true,
+                ScrollBars = ScrollBars.Vertical,
+                BackColor = Theme.BgInput,
+                ForeColor = Color.FromArgb(205, 214, 244),
+                BorderStyle = BorderStyle.None,
+                Font = new Font("Consolas", 9.5f)
+            };
+
+            card.Controls.Add(txtLogFull);
+            card.Controls.Add(hdr);
+            page.Controls.Add(card);
+            return page;
+        }
+
+        private Panel BuildSettingsPage()
+        {
+            var page = new Panel { Dock = DockStyle.Fill, BackColor = Theme.BgWindow };
+
+            var cardWs = new RoundedPanel
+            {
+                Dock = DockStyle.Top,
+                Height = 148,
+                FillColor = Theme.BgCard,
+                BorderColor = Theme.BorderSubtle,
+                TopAccentColor = Theme.AccentBlue,
+                Padding = new Padding(18, 16, 18, 14)
+            };
+
+            var lblWsTitle = new Label
+            {
+                Text = "Workspace & Resource Configuration",
+                Font = new Font("Segoe UI", 11f, FontStyle.Bold),
+                ForeColor = Theme.TextPrimary,
+                AutoSize = true,
+                Location = new Point(18, 16)
+            };
+
+            lblDataPath = new Label
+            {
+                Text = "Containers : " + Program.ContainersDir + "\nWSL2 Disk  : " + Program.WslDir + "\\ext4.vhdx",
+                ForeColor = Theme.TextMuted,
+                Font = new Font("Consolas", 8.8f),
+                AutoSize = true,
+                Location = new Point(18, 46)
+            };
+
+            var row1 = new FlowLayoutPanel
+            {
+                Location = new Point(18, 92),
+                Size = new Size(820, 44),
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                BackColor = Theme.BgCard
+            };
+
+            btnAutostart = MakeModernBtn("⚡  Aktifkan Autostart", Theme.BtnSurface, Theme.BgCardHover, Theme.TextPrimary, 175, 36);
+            btnAutostart.Margin = new Padding(0, 0, 10, 0);
+            btnAutostart.Click += async (s, e) => await OnToggleAutostartAsync();
+
+            btnEditWslConfig = MakeModernBtn("⚙  Edit .wslconfig (RAM)", Theme.BtnSurface, Theme.BgCardHover, Theme.TextPrimary, 185, 36);
+            btnEditWslConfig.Margin = new Padding(0, 0, 10, 0);
+            btnEditWslConfig.Click += (s, e) => OnEditWslConfig();
+
+            btnPrune = MakeModernBtn("🧹  Prune Docker & Shrink Disk", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentBlue, 215, 36);
+            btnPrune.Click += async (s, e) => await OnPruneDockerAsync();
+
+            row1.Controls.AddRange(new Control[] { btnAutostart, btnEditWslConfig, btnPrune });
+            cardWs.Controls.AddRange(new Control[] { lblWsTitle, lblDataPath, row1 });
+
+            var spacer = new Panel { Dock = DockStyle.Top, Height = 14, BackColor = Theme.BgWindow };
+
+            var cardDanger = new RoundedPanel
+            {
+                Dock = DockStyle.Top,
+                Height = 128,
+                FillColor = Theme.BgCard,
+                BorderColor = Theme.BorderSubtle,
+                TopAccentColor = Theme.AccentRed,
+                Padding = new Padding(18, 16, 18, 14)
+            };
+
+            var lblDanger = new Label
+            {
+                Text = "Distro Lifecycle (Install / Reinstall / Uninstall)",
+                Font = new Font("Segoe UI", 11f, FontStyle.Bold),
+                ForeColor = Theme.TextPrimary,
+                AutoSize = true,
+                Location = new Point(18, 16)
+            };
+
+            var lblDangerHint = new Label
+            {
+                Text = "Folder containers\\ milikmu tidak akan dihapus saat Reinstall atau Uninstall.",
+                ForeColor = Theme.TextMuted,
+                Font = new Font("Segoe UI", 8.8f),
+                AutoSize = true,
+                Location = new Point(18, 44)
+            };
+
+            var row2 = new FlowLayoutPanel
+            {
+                Location = new Point(18, 76),
+                Size = new Size(640, 44),
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                BackColor = Theme.BgCard
+            };
+
+            btnInstall = MakeModernBtn("⬇  Install / Setup LiTer", Theme.AccentGreenBg, Color.FromArgb(46, 160, 67), Color.White, 185, 36);
+            btnInstall.BorderColor = Color.Transparent;
+            btnInstall.Margin = new Padding(0, 0, 10, 0);
+            btnInstall.Click += async (s, e) => await OnInstallAsync();
+
+            btnUninstall = MakeModernBtn("🗑  Uninstall LiTer", Color.FromArgb(62, 26, 34), Color.FromArgb(88, 36, 46), Theme.AccentRed, 155, 36);
+            btnUninstall.Click += async (s, e) => await OnUninstallAsync();
+
+            row2.Controls.AddRange(new Control[] { btnInstall, btnUninstall });
+            cardDanger.Controls.AddRange(new Control[] { lblDanger, lblDangerHint, row2 });
+
+            page.Controls.Add(cardDanger);
+            page.Controls.Add(spacer);
+            page.Controls.Add(cardWs);
+            return page;
+        }
+
+        private DataGridView CreateModernDarkGrid()
+        {
+            var g = new DataGridView
+            {
+                Dock = DockStyle.Fill,
+                BackgroundColor = Theme.BgInput,
+                BorderStyle = BorderStyle.None,
+                CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal,
+                GridColor = Color.FromArgb(30, 33, 44),
+                EnableHeadersVisualStyles = false,
+                ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None,
+                ColumnHeadersHeight = 34,
+                ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing,
+                RowHeadersVisible = false,
+                AllowUserToAddRows = false,
+                AllowUserToDeleteRows = false,
+                AllowUserToResizeRows = false,
+                ReadOnly = true,
+                MultiSelect = false,
+                SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+                AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
+                RowTemplate = { Height = 36 }
+            };
+
+            g.ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle
+            {
+                BackColor = Color.FromArgb(20, 22, 30),
+                ForeColor = Theme.TextMuted,
+                Font = new Font("Segoe UI", 8.2f, FontStyle.Bold),
+                Padding = new Padding(8, 0, 8, 0),
+                SelectionBackColor = Color.FromArgb(20, 22, 30),
+                SelectionForeColor = Theme.TextMuted
+            };
+
+            g.DefaultCellStyle = new DataGridViewCellStyle
+            {
+                BackColor = Theme.BgInput,
+                ForeColor = Theme.TextPrimary,
+                Font = new Font("Consolas", 9.2f),
+                SelectionBackColor = Color.FromArgb(36, 42, 58),
+                SelectionForeColor = Color.White,
+                Padding = new Padding(8, 0, 8, 0)
+            };
+
+            g.AlternatingRowsDefaultCellStyle = new DataGridViewCellStyle
+            {
+                BackColor = Color.FromArgb(17, 19, 26),
+                ForeColor = Theme.TextPrimary,
+                SelectionBackColor = Color.FromArgb(36, 42, 58),
+                SelectionForeColor = Color.White
+            };
+
+            g.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "PROJECT", FillWeight = 22 });
+            g.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "MODULES / IMAGES", FillWeight = 36 });
+            g.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "PORTS", FillWeight = 20 });
+            g.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "STATUS", FillWeight = 22 });
+
+            return g;
+        }
+
+        private RoundedPanel MakeStatCard(string title, Color accent, out Label valueLabel)
+        {
+            var card = new RoundedPanel
+            {
+                Dock = DockStyle.Fill,
+                FillColor = Theme.BgCard,
+                BorderColor = Theme.BorderSubtle,
+                TopAccentColor = accent,
+                Margin = new Padding(0, 0, 10, 0),
+                Padding = new Padding(14, 12, 14, 10)
+            };
+
+            var lblTitle = new Label
+            {
+                Text = title,
+                ForeColor = Theme.TextMuted,
+                Font = new Font("Segoe UI", 7.6f, FontStyle.Bold),
+                AutoSize = true,
+                Location = new Point(14, 14)
+            };
+
+            valueLabel = new Label
+            {
+                Text = "Checking...",
+                ForeColor = Theme.TextPrimary,
+                Font = new Font("Segoe UI", 12.5f, FontStyle.Bold),
+                AutoSize = true,
+                Location = new Point(14, 38)
+            };
+
+            card.Controls.Add(lblTitle);
+            card.Controls.Add(valueLabel);
+            return card;
+        }
+
+        private ModernButton MakeNavBtn(string text, int y, bool active)
+        {
+            return new ModernButton
+            {
+                Text = text,
+                Location = new Point(12, y),
+                Size = new Size(222, 38),
+                BaseColor = Theme.BgSidebar,
+                HoverColor = Theme.BgCard,
+                BorderColor = Color.Transparent,
+                TextAlign = ContentAlignment.MiddleLeft,
+                IsNavActive = active,
+                Font = new Font("Segoe UI", 9.2f, active ? FontStyle.Bold : FontStyle.Regular)
+            };
+        }
+
+        private ModernButton MakeModernBtn(string text, Color bg, Color hover, Color fg, int width, int height)
+        {
+            var btn = new ModernButton
+            {
+                Text = text,
+                BaseColor = bg,
+                HoverColor = hover,
+                ForeColor = fg,
+                BorderColor = Theme.BorderSubtle,
+                MinWidth = width,
+                Size = new Size(width, height)
+            };
+            btn.FitText(26);
+            return btn;
+        }
+
+        private void ShowPage(string key)
+        {
+            pageDashboard.Visible = key == "dashboard";
+            pageConsole.Visible = key == "console";
+            pageSettings.Visible = key == "settings";
+
+            navDashboard.IsNavActive = key == "dashboard";
+            navConsole.IsNavActive = key == "console";
+            navSettings.IsNavActive = key == "settings";
+
+            if (navDashboard != null)
+            {
+                navDashboard.Font = new Font("Segoe UI", 9.2f, navDashboard.IsNavActive ? FontStyle.Bold : FontStyle.Regular);
+                navConsole.Font = new Font("Segoe UI", 9.2f, navConsole.IsNavActive ? FontStyle.Bold : FontStyle.Regular);
+                navSettings.Font = new Font("Segoe UI", 9.2f, navSettings.IsNavActive ? FontStyle.Bold : FontStyle.Regular);
+            }
+
+            navDashboard.Invalidate();
+            navConsole.Invalidate();
+            navSettings.Invalidate();
+        }
+
+        private void AppendLog(string line)
+        {
+            if (InvokeRequired)
+            {
+                BeginInvoke(new Action<string>(AppendLog), line);
+                return;
+            }
+            string formatted = "[" + DateTime.Now.ToString("HH:mm:ss") + "] " + line + Environment.NewLine;
+            txtLogMini.AppendText(formatted);
+            txtLogFull.AppendText(formatted);
+        }
+
+        private void SetBusy(bool state)
+        {
+            busy = state;
+            btnStartAll.Enabled = !state;
+            btnOpenTerminal.Enabled = !state;
+            btnOpenContainers.Enabled = !state;
+            btnDockerPs.Enabled = !state && isInstalled;
+            btnStopVm.Enabled = !state && isInstalled;
+            btnPrune.Enabled = !state && isInstalled;
+            btnAutostart.Enabled = !state && isInstalled;
+            btnInstall.Enabled = !state;
+            btnUninstall.Enabled = !state && isInstalled;
+            btnRefresh.Enabled = !state;
+            btnStackAdd.Enabled = !state;
+            btnStackEdit.Enabled = !state;
+            btnStackRun.Enabled = !state;
+            btnStackStop.Enabled = !state && isInstalled;
+            btnStackBrowser.Enabled = !state;
+            btnStackDelete.Enabled = !state;
+            Cursor = state ? Cursors.WaitCursor : Cursors.Default;
+        }
+
+        private async Task RefreshStatusAsync()
+        {
+            if (busy) return;
+            SetBusy(true);
+            try
+            {
+                var info = await Task.Run(() => LiTerEngine.GetStatus());
+                var stacks = await Task.Run(() => LiTerEngine.ListStacks(info.DistroInstalled && info.DockerRunning));
+                isInstalled = info.DistroInstalled;
+                isAutostartOn = info.AutostartEnabled;
+
+                lblDistroVal.Text = info.DistroInstalled ? "Installed" : "Not Installed";
+                lblDistroVal.ForeColor = info.DistroInstalled ? Theme.AccentGreen : Theme.AccentAmber;
+
+                lblDockerVal.Text = !info.DistroInstalled
+                    ? "—"
+                    : (info.DockerRunning ? "Running" : "Idle (Auto)");
+                lblDockerVal.ForeColor = info.DockerRunning ? Theme.AccentGreen : Theme.TextMuted;
+
+                lblSidebarStatus.Text = !info.DistroInstalled
+                    ? "○ Not Installed"
+                    : (info.DockerRunning ? "● Docker Running" : "○ Docker Idle");
+                lblSidebarStatus.ForeColor = info.DockerRunning ? Theme.AccentGreen : Theme.TextMuted;
+
+                lblAutostartVal.Text = info.AutostartEnabled ? "ON" : "OFF";
+                lblAutostartVal.ForeColor = info.AutostartEnabled ? Theme.AccentPurple : Theme.TextMuted;
+
+                lblDiskVal.Text = info.VhdxSizeText;
+                lblDiskVal.ForeColor = Theme.AccentAmber;
+
+                btnAutostart.Text = info.AutostartEnabled ? "⚡  Matikan Autostart" : "⚡  Aktifkan Autostart";
+                btnAutostart.FitText(28);
+                btnInstall.Text = info.DistroInstalled ? "↻  Reinstall LiTer" : "⬇  Install Sekarang";
+                btnInstall.FitText(28);
+
+                RenderStacks(stacks);
+            }
+            catch (Exception ex)
+            {
+                AppendLog("ERROR cek status: " + ex.Message);
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+        }
+
+        private void RenderStacks(List<StackInfo> stacks)
+        {
+            string prevSelected = gridStacks.SelectedRows.Count > 0
+                ? Convert.ToString(gridStacks.SelectedRows[0].Cells[0].Value)
+                : null;
+
+            currentStacks = stacks;
+            gridStacks.Rows.Clear();
+            lblProjectCount.Text = "PROJECTS & CONTAINERS (" + stacks.Count + ")";
+
+            foreach (var st in stacks)
+            {
+                string statusText = !st.HasCompose
+                    ? "○ Empty Project"
+                    : (st.IsRunning ? "● Running" : "○ Stopped");
+
+                int idx = gridStacks.Rows.Add(
+                    st.Name,
+                    st.HasCompose ? st.Image : "(Empty Project — klik Edit untuk pilih modul)",
+                    string.IsNullOrEmpty(st.PortsDisplay) ? "—" : st.PortsDisplay,
+                    statusText
+                );
+
+                var row = gridStacks.Rows[idx];
+                row.Tag = st;
+                row.Cells[3].Style.ForeColor = !st.HasCompose
+                    ? Theme.AccentAmber
+                    : (st.IsRunning ? Theme.AccentGreen : Theme.TextMuted);
+                if (!st.HasCompose)
+                    row.Cells[1].Style.ForeColor = Theme.TextMuted;
+
+                if (prevSelected != null && st.Name == prevSelected)
+                    row.Selected = true;
+            }
+        }
+
+        private StackInfo GetSelectedStack()
+        {
+            if (gridStacks.SelectedRows.Count == 0)
+            {
+                MessageBox.Show("Pilih salah satu project di tabel terlebih dahulu.", "Container Manager",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return null;
+            }
+            return gridStacks.SelectedRows[0].Tag as StackInfo;
+        }
+
+        private async Task OnAddStackAsync()
+        {
+            var usedPorts = LiTerEngine.GetUsedPortsByStacks(null);
+            using (var modal = new ContainerModalForm(null, null, usedPorts))
+            {
+                if (modal.ShowDialog(this) != DialogResult.OK) return;
+                LiTerEngine.SaveStack(modal.StackName, modal.ComposeYaml, modal.HasNginx, modal.HasPhp, modal.HasSqlite, modal.HasAppFolder);
+                AppendLog("Project '" + modal.StackName + "' dibuat di containers\\" + modal.StackName + "\\docker-compose.yml");
+                if (modal.RunAfterSave)
+                {
+                    await RunStackByNameAsync(modal.StackName);
+                }
+                else
+                {
+                    await RefreshStatusAsync();
+                }
+            }
+        }
+
+        private async Task OnEditStackAsync()
+        {
+            var st = GetSelectedStack();
+            if (st == null) return;
+            string composeFile = LiTerEngine.FindComposeFile(st.FolderPath);
+            string existingYaml = composeFile != null ? File.ReadAllText(composeFile) : null;
+            var usedPorts = LiTerEngine.GetUsedPortsByStacks(st.Name);
+
+            using (var modal = new ContainerModalForm(st.Name, existingYaml, usedPorts))
+            {
+                if (modal.ShowDialog(this) != DialogResult.OK) return;
+                LiTerEngine.SaveStack(modal.StackName, modal.ComposeYaml, modal.HasNginx, modal.HasPhp, modal.HasSqlite, modal.HasAppFolder);
+                AppendLog("Project '" + modal.StackName + "' diperbarui.");
+                if (modal.RunAfterSave)
+                {
+                    await RunStackByNameAsync(modal.StackName);
+                }
+                else
+                {
+                    await RefreshStatusAsync();
+                }
+            }
+        }
+
+        private async Task OnRunStackAsync()
+        {
+            var st = GetSelectedStack();
+            if (st == null) return;
+            if (!st.HasCompose)
+            {
+                var ans = MessageBox.Show(
+                    "Folder '" + st.Name + "' masih Empty Project (belum memiliki docker-compose.yml).\nBuka pengaturan modul untuk mengisinya sekarang?",
+                    "Empty Project",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Information);
+                if (ans == DialogResult.Yes) await OnEditStackAsync();
+                return;
+            }
+            await RunStackByNameAsync(st.Name);
+        }
+
+        private async Task RunStackByNameAsync(string stackName)
+        {
+            if (!isInstalled)
+            {
+                await OnInstallAsync();
+                if (!isInstalled) return;
+            }
+
+            SetBusy(true);
+            AppendLog("Menjalankan stack '" + stackName + "' (docker compose up -d)...");
+            try
+            {
+                int rc = await Task.Run(() => LiTerEngine.ComposeUp(stackName, AppendLog));
+                AppendLog(rc == 0
+                    ? "Stack '" + stackName + "' berhasil dijalankan!"
+                    : "docker compose up selesai dengan kode " + rc);
+            }
+            catch (Exception ex)
+            {
+                AppendLog("ERROR Run stack: " + ex.Message);
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+            await RefreshStatusAsync();
+        }
+
+        private async Task OnStopStackAsync()
+        {
+            var st = GetSelectedStack();
+            if (st == null) return;
+            SetBusy(true);
+            AppendLog("Menghentikan stack '" + st.Name + "' (docker compose down)...");
+            try
+            {
+                await Task.Run(() => LiTerEngine.ComposeDown(st.Name, false, AppendLog));
+                AppendLog("Stack '" + st.Name + "' dihentikan.");
+            }
+            catch (Exception ex)
+            {
+                AppendLog("ERROR Stop stack: " + ex.Message);
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+            await RefreshStatusAsync();
+        }
+
+        private void OnOpenStackBrowser()
+        {
+            var st = GetSelectedStack();
+            if (st == null) return;
+            if (st.HostPort <= 0)
+            {
+                MessageBox.Show("Stack '" + st.Name + "' tidak memiliki port HTTP yang terdeteksi.", "Buka Browser",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            string url = "http://localhost:" + st.HostPort;
+            AppendLog("Membuka browser: " + url);
+            Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+        }
+
+        private async Task OnDeleteStackAsync()
+        {
+            var st = GetSelectedStack();
+            if (st == null) return;
+            var r = MessageBox.Show(
+                "Hentikan container dan hapus folder stack '" + st.Name + "' beserta file di:\n" + st.FolderPath + " ?",
+                "Konfirmasi Hapus Container",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning);
+            if (r != DialogResult.Yes) return;
+
+            SetBusy(true);
+            try
+            {
+                await Task.Run(() =>
+                {
+                    if (isInstalled) LiTerEngine.ComposeDown(st.Name, true, AppendLog);
+                    if (Directory.Exists(st.FolderPath))
+                    {
+                        Directory.Delete(st.FolderPath, true);
+                        AppendLog("Folder stack dihapus: " + st.FolderPath);
+                    }
+                });
+            }
+            catch (Exception ex)
+            {
+                AppendLog("ERROR Hapus stack: " + ex.Message);
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+            await RefreshStatusAsync();
+        }
+
+        private async Task OnStartAllAsync()
+        {
+            if (!isInstalled)
+            {
+                await OnInstallAsync();
+                if (!isInstalled) return;
+            }
+            SetBusy(true);
+            AppendLog("Menyalakan LiTer WSL2 & Docker Engine (dockerd)...");
+            try
+            {
+                string msg = await Task.Run(() => LiTerEngine.StartDockerEngine());
+                AppendLog(msg);
+            }
+            catch (Exception ex)
+            {
+                AppendLog("ERROR Start All: " + ex.Message);
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+            await RefreshStatusAsync();
+        }
+
+        private async Task OnOpenTerminalAsync()
+        {
+            if (!isInstalled)
+            {
+                await OnInstallAsync();
+                if (!isInstalled) return;
+            }
+            AppendLog("Membuka terminal Linux LiTer di /containers ...");
+            try
+            {
+                LiTerEngine.OpenTerminal();
+                await Task.Delay(1200);
+                await RefreshStatusAsync();
+            }
+            catch (Exception ex)
+            {
+                AppendLog("ERROR membuka terminal: " + ex.Message);
+            }
+        }
+
+        private async Task OnInstallAsync()
+        {
+            bool force = false;
+            if (isInstalled)
+            {
+                var r = MessageBox.Show(
+                    "Distro 'LiTer' sudah terpasang.\nApakah kamu ingin REINSTALL bersih (menghapus container/data lama di dalam LiTer)?",
+                    "Konfirmasi Reinstall",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning);
+                if (r != DialogResult.Yes) return;
+                force = true;
+            }
+
+            SetBusy(true);
+            AppendLog("Memulai instalasi LiTer (Alpine WSL2 + Docker Engine + Compose)...");
+            try
+            {
+                await Task.Run(() => LiTerEngine.InstallDistro(force, AppendLog));
+                AppendLog("Instalasi selesai! Klik '▶ Buka Terminal Linux' untuk mulai.");
+            }
+            catch (Exception ex)
+            {
+                AppendLog("ERROR instalasi: " + ex.Message);
+                MessageBox.Show(ex.Message, "Instalasi Gagal", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+            await RefreshStatusAsync();
+        }
+
+        private async Task OnCheckDockerAsync()
+        {
+            SetBusy(true);
+            AppendLog("Memeriksa Docker Engine & daftar container...");
+            try
+            {
+                string output = await Task.Run(() => LiTerEngine.CheckDockerContainers());
+                foreach (string line in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                    AppendLog("  " + line);
+            }
+            catch (Exception ex)
+            {
+                AppendLog("ERROR: " + ex.Message);
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+            await RefreshStatusAsync();
+        }
+
+        private async Task OnStopVmAsync()
+        {
+            SetBusy(true);
+            AppendLog("Menghentikan VM LiTer (wsl --terminate LiTer)...");
+            try
+            {
+                await Task.Run(() => LiTerEngine.StopDistro(AppendLog));
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+            await RefreshStatusAsync();
+        }
+
+        private async Task OnPruneDockerAsync()
+        {
+            var r = MessageBox.Show(
+                "Hapus container berhenti, image tidak terpakai, dan build cache Docker untuk mengecilkan disk (sparseVhd)?",
+                "Prune Docker",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question);
+            if (r != DialogResult.Yes) return;
+
+            SetBusy(true);
+            AppendLog("Menjalankan 'docker system prune -af'...");
+            try
+            {
+                string output = await Task.Run(() => LiTerEngine.PruneDocker());
+                foreach (string line in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                    AppendLog("  " + line);
+                AppendLog("Prune selesai!");
+            }
+            catch (Exception ex)
+            {
+                AppendLog("ERROR prune: " + ex.Message);
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+            await RefreshStatusAsync();
+        }
+
+        private async Task OnToggleAutostartAsync()
+        {
+            SetBusy(true);
+            bool target = !isAutostartOn;
+            try
+            {
+                await Task.Run(() => LiTerEngine.SetAutostart(target, AppendLog));
+            }
+            catch (Exception ex)
+            {
+                AppendLog("ERROR autostart: " + ex.Message);
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+            await RefreshStatusAsync();
+        }
+
+        private void OnEditWslConfig()
+        {
+            try
+            {
+                string cfg = LiTerEngine.EnsureWslConfig(AppendLog);
+                Process.Start("notepad.exe", "\"" + cfg + "\"");
+                AppendLog("Membuka " + cfg + " di Notepad (jalankan Stop VM setelah mengubah batas RAM).");
+            }
+            catch (Exception ex)
+            {
+                AppendLog("ERROR membuka .wslconfig: " + ex.Message);
+            }
+        }
+
+        private void OnOpenContainersFolder()
+        {
+            Directory.CreateDirectory(Program.ContainersDir);
+            Process.Start("explorer.exe", "\"" + Program.ContainersDir + "\"");
+        }
+
+        private async Task OnUninstallAsync()
+        {
+            var r = MessageBox.Show(
+                "Yakin ingin menghapus distro 'LiTer', autostart task, dan folder WSL:\n" + Program.WslDir + "\n\n(Folder 'containers\\' milikmu TIDAK akan dihapus agar proyekmu tetap aman.)",
+                "Konfirmasi Uninstall LiTer",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning);
+            if (r != DialogResult.Yes) return;
+
+            SetBusy(true);
+            try
+            {
+                await Task.Run(() => LiTerEngine.UninstallDistro(AppendLog));
+            }
+            catch (Exception ex)
+            {
+                AppendLog("ERROR uninstall: " + ex.Message);
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+            await RefreshStatusAsync();
+        }
+    }
+
+    internal sealed class StatusInfo
+    {
+        public bool DistroInstalled;
+        public bool DockerRunning;
+        public bool AutostartEnabled;
+        public string VhdxSizeText = "0 MB";
+    }
+
+    internal sealed class StackInfo
+    {
+        public string Name;
+        public string Image;
+        public int HostPort;
+        public string PortsDisplay;
+        public bool HasCompose;
+        public bool IsRunning;
+        public string FolderPath;
+    }
+
+    internal static class LiTerEngine
+    {
+        public static string FindComposeFile(string folderPath)
+        {
+            string[] candidates = { "docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml" };
+            foreach (string c in candidates)
+            {
+                string full = Path.Combine(folderPath, c);
+                if (File.Exists(full)) return full;
+            }
+            return null;
+        }
+
+        public static Dictionary<int, string> GetUsedPortsByStacks(string excludeStackName)
+        {
+            var map = new Dictionary<int, string>();
+            Directory.CreateDirectory(Program.ContainersDir);
+            foreach (string dir in Directory.GetDirectories(Program.ContainersDir))
+            {
+                string name = Path.GetFileName(dir);
+                if (!string.IsNullOrEmpty(excludeStackName) &&
+                    name.Equals(excludeStackName, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                string composePath = FindComposeFile(dir);
+                if (composePath == null) continue;
+
+                string yaml = File.ReadAllText(composePath);
+                foreach (Match pm in Regex.Matches(yaml, @"""?(\d+):\d+""?"))
+                {
+                    int p;
+                    if (int.TryParse(pm.Groups[1].Value, out p) && !map.ContainsKey(p))
+                        map[p] = name;
+                }
+            }
+            return map;
+        }
+
+        public static List<StackInfo> ListStacks(bool checkRunningDocker)
+        {
+            var result = new List<StackInfo>();
+            Directory.CreateDirectory(Program.ContainersDir);
+
+            string runningNames = checkRunningDocker
+                ? RunProcessCapture("wsl.exe", "-d " + Program.DistroName + " -- docker ps --format \"{{.Names}}\"")
+                : "";
+
+            foreach (string dir in Directory.GetDirectories(Program.ContainersDir))
+            {
+                string name = Path.GetFileName(dir);
+                if (name.StartsWith(".")) continue;
+
+                string composePath = FindComposeFile(dir);
+                if (composePath == null)
+                {
+                    result.Add(new StackInfo
+                    {
+                        Name = name,
+                        Image = "(Empty Project)",
+                        HostPort = 0,
+                        PortsDisplay = "—",
+                        HasCompose = false,
+                        IsRunning = false,
+                        FolderPath = dir
+                    });
+                    continue;
+                }
+
+                string yaml = File.ReadAllText(composePath);
+
+                var images = new List<string>();
+                foreach (Match im in Regex.Matches(yaml, @"image:\s*([^\s#]+)"))
+                {
+                    string img = im.Groups[1].Value;
+                    int colon = img.IndexOf(':');
+                    if (colon > 0) img = img.Substring(0, colon);
+                    if (!images.Contains(img)) images.Add(img);
+                }
+
+                var ports = new List<string>();
+                int firstPort = 0;
+                foreach (Match pm in Regex.Matches(yaml, @"""?(\d+):\d+""?"))
+                {
+                    int p;
+                    if (int.TryParse(pm.Groups[1].Value, out p))
+                    {
+                        if (firstPort == 0) firstPort = p;
+                        string ps = ":" + p;
+                        if (!ports.Contains(ps)) ports.Add(ps);
+                    }
+                }
+
+                bool running = !string.IsNullOrWhiteSpace(runningNames) &&
+                    (runningNames.IndexOf("liter-" + name, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     runningNames.IndexOf(name + "-", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     runningNames.IndexOf(name + "_", StringComparison.OrdinalIgnoreCase) >= 0);
+
+                result.Add(new StackInfo
+                {
+                    Name = name,
+                    Image = images.Count > 0 ? string.Join(", ", images.ToArray()) : "custom",
+                    HostPort = firstPort,
+                    PortsDisplay = ports.Count > 0 ? string.Join(", ", ports.ToArray()) : "—",
+                    HasCompose = true,
+                    IsRunning = running,
+                    FolderPath = dir
+                });
+            }
+            return result;
+        }
+
+        public static void SaveStack(
+            string stackName,
+            string composeYaml,
+            bool createDefaultNginxHtml,
+            bool createDefaultPhpIndex,
+            bool createDefaultSqliteFile,
+            bool createAppDir)
+        {
+            string stackDir = Path.Combine(Program.ContainersDir, stackName);
+            Directory.CreateDirectory(stackDir);
+            File.WriteAllText(Path.Combine(stackDir, "docker-compose.yml"),
+                composeYaml.Replace("\r\n", "\n"), new UTF8Encoding(false));
+
+            if (createDefaultNginxHtml)
+            {
+                string htmlDir = Path.Combine(stackDir, "html");
+                Directory.CreateDirectory(htmlDir);
+                string indexPath = Path.Combine(htmlDir, "index.html");
+                if (!File.Exists(indexPath))
+                {
+                    File.WriteAllText(indexPath,
+                        "<!doctype html><html><body style='background:#121216;color:#50fa7b;font-family:monospace;padding:40px;'>" +
+                        "<h1>&gt;_ LiTer Project: " + stackName + "</h1><p style='color:#e4e6eb'>Edit file di folder <code>containers/" +
+                        stackName + "/html/index.html</code>.</p></body></html>\n",
+                        new UTF8Encoding(false));
+                }
+            }
+            if (createAppDir || createDefaultPhpIndex)
+            {
+                string appDir = Path.Combine(stackDir, "app");
+                Directory.CreateDirectory(appDir);
+                if (createDefaultPhpIndex)
+                {
+                    string phpIndex = Path.Combine(appDir, "index.php");
+                    if (!File.Exists(phpIndex))
+                    {
+                        File.WriteAllText(phpIndex,
+                            "<?php\n" +
+                            "$dbFile = '/var/www/data/database.sqlite';\n" +
+                            "$pdo = new PDO('sqlite:' . $dbFile);\n" +
+                            "$pdo->exec('CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, msg TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)');\n" +
+                            "echo '<body style=\"background:#121216;color:#50fa7b;font-family:monospace;padding:40px;\">';\n" +
+                            "echo '<h1>&gt;_ LiTer PHP ' . phpversion() . ' + SQLite Ready!</h1>';\n" +
+                            "echo '<p style=\"color:#e4e6eb\">Project: <b>" + stackName + "</b> | SQLite DB: <code>data/database.sqlite</code></p>';\n" +
+                            "echo '</body>';\n",
+                            new UTF8Encoding(false));
+                    }
+                }
+            }
+            if (createDefaultSqliteFile || createDefaultPhpIndex)
+            {
+                string dataDir = Path.Combine(stackDir, "data");
+                Directory.CreateDirectory(dataDir);
+                string dbPath = Path.Combine(dataDir, "database.sqlite");
+                if (!File.Exists(dbPath))
+                {
+                    File.WriteAllBytes(dbPath, new byte[0]);
+                }
+            }
+        }
+
+        public static int ComposeUp(string stackName, Action<string> log)
+        {
+            EnsureContainersLink();
+            // Ensure dockerd is running and ready before compose up
+            RunProcessCapture("wsl.exe", "-d " + Program.DistroName + " -- /usr/local/bin/liter-boot.sh");
+            for (int i = 0; i < 10; i++)
+            {
+                string ok = RunProcessCapture("wsl.exe", "-d " + Program.DistroName + " -- docker info --format \"{{.ServerVersion}}\"");
+                if (!string.IsNullOrWhiteSpace(ok) && ok.IndexOf("Cannot connect", StringComparison.OrdinalIgnoreCase) < 0) break;
+                System.Threading.Thread.Sleep(500);
+            }
+            string wslDir = Program.ToWslPath(Path.Combine(Program.ContainersDir, stackName));
+            return RunProcessStream("wsl.exe",
+                "-d " + Program.DistroName + " -- /bin/sh -c \"cd '" + wslDir + "' && docker compose up -d\"", log);
+        }
+
+        public static int ComposeDown(string stackName, bool removeVolumes, Action<string> log)
+        {
+            string wslDir = Program.ToWslPath(Path.Combine(Program.ContainersDir, stackName));
+            string flags = removeVolumes ? "down -v" : "down";
+            return RunProcessStream("wsl.exe",
+                "-d " + Program.DistroName + " -- /bin/sh -c \"cd '" + wslDir + "' && docker compose " + flags + "\"", log);
+        }
+        public static StatusInfo GetStatus()
+        {
+            var info = new StatusInfo();
+            info.DistroInstalled = IsDistroInstalled();
+            if (info.DistroInstalled)
+            {
+                string running = RunProcessCapture("wsl.exe", "-l --running -q");
+                bool distroRunning = ContainsLine(running, Program.DistroName);
+                if (distroRunning)
+                {
+                    string pid = RunProcessCapture("wsl.exe", "-d " + Program.DistroName + " -- pgrep -x dockerd");
+                    info.DockerRunning = !string.IsNullOrWhiteSpace(pid);
+                }
+            }
+
+            string task = RunProcessCapture("schtasks.exe", "/Query /TN \"" + Program.TaskName + "\"");
+            info.AutostartEnabled = task.IndexOf(Program.TaskName, StringComparison.OrdinalIgnoreCase) >= 0;
+
+            string vhdx = Path.Combine(Program.WslDir, "ext4.vhdx");
+            if (File.Exists(vhdx))
+            {
+                double mb = new FileInfo(vhdx).Length / (1024.0 * 1024.0);
+                info.VhdxSizeText = mb >= 1024.0 ? string.Format("{0:F2} GB", mb / 1024.0) : string.Format("{0:F0} MB", mb);
+            }
+            else
+            {
+                info.VhdxSizeText = "—";
+            }
+
+            return info;
+        }
+
+        public static string StartDockerEngine()
+        {
+            EnsureContainersLink();
+            RunProcessCapture("wsl.exe", "-d " + Program.DistroName + " -- /usr/local/bin/liter-boot.sh");
+            System.Threading.Thread.Sleep(1000);
+            string ver = RunProcessCapture("wsl.exe", "-d " + Program.DistroName + " -- docker version --format \"Docker Engine {{.Server.Version}} aktif & siap dipakai!\"");
+            return string.IsNullOrWhiteSpace(ver) ? "LiTer WSL2 & dockerd dinyalakan (tunggu 1-2 detik untuk siap)." : ver.Trim();
+        }
+
+        public static void EnsureContainersLink()
+        {
+            Directory.CreateDirectory(Program.ContainersDir);
+            string wslContainers = Program.ToWslPath(Program.ContainersDir);
+            RunProcessCapture("wsl.exe", "-d " + Program.DistroName +
+                " -- /bin/sh -c \"ln -sfn '" + wslContainers + "' /containers && ln -sfn '" + wslContainers + "' /root/containers\"");
+        }
+
+        public static void OpenTerminal()
+        {
+            EnsureContainersLink();
+            string wslContainers = Program.ToWslPath(Program.ContainersDir);
+            string wt = FindInPath("wt.exe");
+            if (!string.IsNullOrEmpty(wt))
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = wt,
+                    Arguments = "--title \"LiTer - Linux Terminal\" --tabColor \"#121216\" wsl.exe -d " + Program.DistroName + " --cd \"" + wslContainers + "\"",
+                    UseShellExecute = true
+                });
+            }
+            else
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = "wsl.exe",
+                    Arguments = "-d " + Program.DistroName + " --cd \"" + wslContainers + "\"",
+                    UseShellExecute = true
+                });
+            }
+        }
+
+        public static void InstallDistro(bool force, Action<string> log)
+        {
+            if (string.IsNullOrEmpty(FindInPath("wsl.exe")))
+                throw new InvalidOperationException(
+                    "wsl.exe tidak ditemukan. Aktifkan WSL2 dulu lewat PowerShell Administrator: 'wsl --install --no-distribution' lalu restart PC.");
+
+            if (IsDistroInstalled())
+            {
+                if (!force) return;
+                Log(log, "Menghapus distro lama '" + Program.DistroName + "'...");
+                RunProcessCapture("wsl.exe", "--terminate " + Program.DistroName);
+                RunProcessCapture("wsl.exe", "--unregister " + Program.DistroName);
+            }
+
+            Directory.CreateDirectory(Program.WslDir);
+            Directory.CreateDirectory(Program.ContainersDir);
+            Directory.CreateDirectory(Program.CacheDir);
+
+            string url = ResolveLatestAlpineUrl();
+            string fileName = Path.GetFileName(new Uri(url).AbsolutePath);
+            string rootfsPath = Path.Combine(Program.CacheDir, fileName);
+            string partPath = rootfsPath + ".part";
+
+            if (!File.Exists(rootfsPath) || new FileInfo(rootfsPath).Length < 1024 * 1024)
+            {
+                Log(log, "Mengunduh " + fileName + " (~3.4 MB)...");
+                using (var wc = new WebClient())
+                {
+                    wc.Headers.Add("User-Agent", "LiTer-Windows/1.0");
+                    wc.DownloadFile(url, partPath);
+                }
+                if (File.Exists(rootfsPath)) File.Delete(rootfsPath);
+                File.Move(partPath, rootfsPath);
+            }
+            else
+            {
+                Log(log, "Memakai cache Alpine rootfs: " + fileName);
+            }
+
+            Log(log, "Mengimpor '" + Program.DistroName + "' (WSL2) ke " + Program.WslDir + "...");
+            int importRc = RunProcessStream("wsl.exe",
+                "--import " + Program.DistroName + " \"" + Program.WslDir + "\" \"" + rootfsPath + "\" --version 2", log);
+            if (importRc != 0)
+                throw new InvalidOperationException("wsl --import gagal (kode " + importRc + "). Pastikan fitur WSL2 sudah aktif.");
+
+            Log(log, "Mengaktifkan sparseVhd=true (auto-shrink disk)...");
+            RunProcessCapture("wsl.exe", "--manage " + Program.DistroName + " --set-sparse true");
+
+            Log(log, "Memasang Bash, Docker Engine, Docker Compose, Git, SSH, & utilitas LiTer...");
+            int provRc = RunWslStdinScript(Program.DistroName, EmbeddedSetupScript, log);
+            if (provRc != 0)
+                throw new InvalidOperationException("Provisioning Alpine gagal (kode " + provRc + ").");
+
+            EnsureContainersLink();
+            EnsureWslConfig(log);
+
+            Log(log, "Me-restart distro untuk mengaktifkan autostart dockerd...");
+            RunProcessCapture("wsl.exe", "--terminate " + Program.DistroName);
+        }
+
+        public static string CheckDockerContainers()
+        {
+            // Ensure dockerd is started first, then list containers
+            RunProcessCapture("wsl.exe", "-d " + Program.DistroName + " -- /usr/local/bin/liter-boot.sh");
+            System.Threading.Thread.Sleep(800);
+            string ver = RunProcessCapture("wsl.exe", "-d " + Program.DistroName + " -- docker version --format \"Docker {{.Server.Version}} (API {{.Server.APIVersion}})\"");
+            string ps = RunProcessCapture("wsl.exe", "-d " + Program.DistroName + " -- docker ps -a --format \"table {{.Names}}\t{{.Image}}\t{{.Status}}\"");
+            return (string.IsNullOrWhiteSpace(ver) ? "Dockerd masih booting, coba klik lagi 2 detik lagi." : ver.Trim()) + "\n" + ps;
+        }
+
+        public static string PruneDocker()
+        {
+            RunProcessCapture("wsl.exe", "-d " + Program.DistroName + " -- /usr/local/bin/liter-boot.sh");
+            System.Threading.Thread.Sleep(500);
+            return RunProcessCapture("wsl.exe", "-d " + Program.DistroName + " -- docker system prune -af");
+        }
+
+        public static int StopDistro(Action<string> log)
+        {
+            int rc = RunProcessStream("wsl.exe", "--terminate " + Program.DistroName, log);
+            if (rc == 0) Log(log, "VM LiTer berhasil dihentikan (RAM dibebaskan).");
+            return rc;
+        }
+
+        public static int SetAutostart(bool enable, Action<string> log)
+        {
+            if (enable)
+            {
+                string psCmd =
+                    "$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -WindowStyle Hidden -Command \"wsl.exe -d " + Program.DistroName + " --exec /usr/local/bin/liter-keepalive\"';" +
+                    "$t = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME;" +
+                    "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0);" +
+                    "Register-ScheduledTask -TaskName '" + Program.TaskName + "' -Action $a -Trigger $t -Settings $s -Force | Out-Null";
+                int rc = RunProcessStream("powershell.exe", "-NoProfile -Command \"" + psCmd.Replace("\"", "\\\"") + "\"", log);
+                if (rc == 0) Log(log, "Autostart diaktifkan (dockerd otomatis jalan senyap saat Windows login).");
+                return rc;
+            }
+            else
+            {
+                RunProcessCapture("schtasks.exe", "/End /TN \"" + Program.TaskName + "\"");
+                int rc = RunProcessStream("schtasks.exe", "/Delete /TN \"" + Program.TaskName + "\" /F", log);
+                if (rc == 0) Log(log, "Autostart dimatikan.");
+                return rc;
+            }
+        }
+
+        public static int UninstallDistro(Action<string> log)
+        {
+            Log(log, "Menghapus autostart task (jika ada)...");
+            RunProcessCapture("schtasks.exe", "/End /TN \"" + Program.TaskName + "\"");
+            RunProcessCapture("schtasks.exe", "/Delete /TN \"" + Program.TaskName + "\" /F");
+
+            Log(log, "Menghentikan dan unregister distro '" + Program.DistroName + "'...");
+            RunProcessCapture("wsl.exe", "--terminate " + Program.DistroName);
+            RunProcessCapture("wsl.exe", "--unregister " + Program.DistroName);
+
+            if (Directory.Exists(Program.WslDir))
+            {
+                Directory.Delete(Program.WslDir, true);
+                Log(log, "Folder WSL dihapus: " + Program.WslDir + " (folder containers\\ tetap aman).");
+            }
+            Log(log, "Uninstall selesai.");
+            return 0;
+        }
+
+        public static string EnsureWslConfig(Action<string> log)
+        {
+            string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            string cfgPath = Path.Combine(userProfile, ".wslconfig");
+            if (!File.Exists(cfgPath))
+            {
+                File.WriteAllText(cfgPath, EmbeddedWslConfig, new UTF8Encoding(false));
+                Log(log, "Membuat " + cfgPath + " (hemat RAM: memory=2GB, autoMemoryReclaim=gradual).");
+            }
+            return cfgPath;
+        }
+
+        private static bool IsDistroInstalled()
+        {
+            return ContainsLine(RunProcessCapture("wsl.exe", "-l -q"), Program.DistroName);
+        }
+
+        private static bool ContainsLine(string output, string target)
+        {
+            if (string.IsNullOrEmpty(output)) return false;
+            foreach (string raw in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (raw.Replace("\0", "").Trim().Equals(target, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
+        private static string ResolveLatestAlpineUrl()
+        {
+            try
+            {
+                using (var wc = new WebClient())
+                {
+                    wc.Headers.Add("User-Agent", "LiTer-Windows/1.0");
+                    string yaml = wc.DownloadString(
+                        "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/x86_64/latest-releases.yaml");
+                    Match m = Regex.Match(yaml, @"file:\s*(alpine-minirootfs-[0-9\.]+-x86_64\.tar\.gz)");
+                    if (m.Success)
+                        return "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/x86_64/" + m.Groups[1].Value;
+                }
+            }
+            catch { }
+            return Program.FallbackAlpineUrl;
+        }
+
+        private static string FindInPath(string exe)
+        {
+            string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+            foreach (string dir in pathEnv.Split(';'))
+            {
+                if (string.IsNullOrWhiteSpace(dir)) continue;
+                try
+                {
+                    string candidate = Path.Combine(dir.Trim(), exe);
+                    if (File.Exists(candidate)) return candidate;
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        private static string RunProcessCapture(string fileName, string arguments)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = fileName,
+                    Arguments = arguments,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true
+                };
+                using (Process p = Process.Start(psi))
+                {
+                    string stdout = p.StandardOutput.ReadToEnd();
+                    string stderr = p.StandardError.ReadToEnd();
+                    p.WaitForExit();
+                    return string.IsNullOrWhiteSpace(stdout) ? stderr : stdout;
+                }
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        private static int RunProcessStream(string fileName, string arguments, Action<string> log)
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = fileName,
+                Arguments = arguments,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            using (Process p = Process.Start(psi))
+            {
+                p.OutputDataReceived += (s, e) => { if (!string.IsNullOrWhiteSpace(e.Data)) Log(log, e.Data.Replace("\0", "")); };
+                p.ErrorDataReceived += (s, e) => { if (!string.IsNullOrWhiteSpace(e.Data)) Log(log, e.Data.Replace("\0", "")); };
+                p.BeginOutputReadLine();
+                p.BeginErrorReadLine();
+                p.WaitForExit();
+                return p.ExitCode;
+            }
+        }
+
+        private static int RunWslStdinScript(string distro, string script, Action<string> log)
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = "wsl.exe",
+                Arguments = "-d " + distro + " -u root -- /bin/sh -s",
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            using (Process p = Process.Start(psi))
+            {
+                p.OutputDataReceived += (s, e) => { if (!string.IsNullOrWhiteSpace(e.Data)) Log(log, e.Data); };
+                p.ErrorDataReceived += (s, e) => { if (!string.IsNullOrWhiteSpace(e.Data)) Log(log, e.Data); };
+                p.BeginOutputReadLine();
+                p.BeginErrorReadLine();
+
+                byte[] bytes = new UTF8Encoding(false).GetBytes(script.Replace("\r\n", "\n"));
+                p.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
+                p.StandardInput.Close();
+                p.WaitForExit();
+                return p.ExitCode;
+            }
+        }
+
+        private static void Log(Action<string> log, string msg)
+        {
+            if (log != null) log(msg);
+        }
+
+        private const string EmbeddedWslConfig =
+            "[wsl2]\n" +
+            "memory=2GB\n" +
+            "processors=4\n" +
+            "swap=1GB\n" +
+            "localhostForwarding=true\n\n" +
+            "[experimental]\n" +
+            "autoMemoryReclaim=gradual\n" +
+            "sparseVhd=true\n";
+
+        private const string EmbeddedSetupScript = @"#!/bin/sh
+set -eu
+apk update
+apk add --no-cache bash bash-completion ca-certificates curl docker docker-cli-compose git nano openssh-client shadow tzdata
+
+chsh -s /bin/bash root 2>/dev/null || sed -i 's|^root:.*:/bin/ash$|root:x:0:0:root:/root:/bin/bash|' /etc/passwd
+
+cat > /etc/wsl.conf <<'EOF'
+[boot]
+command=""/usr/local/bin/liter-boot.sh""
+
+[network]
+hostname=liter
+
+[interop]
+enabled=true
+appendWindowsPath=true
+EOF
+
+cat > /usr/local/bin/liter-boot.sh <<'EOF'
+#!/bin/sh
+mkdir -p /var/log /run
+if ! pgrep -x dockerd >/dev/null 2>&1; then
+    nohup /usr/bin/dockerd >/var/log/dockerd.log 2>&1 </dev/null &
+fi
+EOF
+chmod 755 /usr/local/bin/liter-boot.sh
+
+cat > /usr/local/bin/liter-keepalive <<'EOF'
+#!/bin/sh
+/usr/local/bin/liter-boot.sh
+exec sleep infinity
+EOF
+chmod 755 /usr/local/bin/liter-keepalive
+
+cat > /usr/local/bin/clip-get <<'EOF'
+#!/bin/bash
+powershell.exe -NoProfile -Command ""Get-Clipboard -Raw"" 2>/dev/null | tr -d '\r'
+EOF
+chmod 755 /usr/local/bin/clip-get
+
+cat > /usr/local/bin/clip-set <<'EOF'
+#!/bin/bash
+clip.exe
+EOF
+chmod 755 /usr/local/bin/clip-set
+
+cat > /usr/local/bin/liter-help <<'EOF'
+#!/bin/bash
+case ""$1"" in
+  docker)
+    cat <<'HELP'
+LiTer Windows — Native Docker Engine (Alpine WSL2)
+==================================================
+  docker info                    Verify Docker Engine is running
+  docker run --rm hello-world    Run a quick container test
+  docker compose up -d           Start a docker-compose.yml stack
+  docker system df               Check Docker disk usage
+  docker system prune -af        Reclaim unused images/cache (auto-shrinks VHD)
+  tail -f /var/log/dockerd.log   Inspect dockerd logs
+HELP
+    ;;
+  disk)
+    cat <<'HELP'
+LiTer Windows — Disk & Memory Tips
+==================================
+  docker system prune -af        Clean unused containers, images, and build cache
+  apk cache clean                Clean Alpine package cache
+  df -h                          Check disk usage inside LiTer
+  LiTer.exe stop (on Windows)    Shut down LiTer VM to free 100% of RAM
+HELP
+    ;;
+  dev)
+    cat <<'HELP'
+LiTer Windows — Common Alpine Packages (apk)
+============================================
+  apk add vim htop tmux jq rsync tree unzip zip fastfetch
+  apk add python3 py3-pip nodejs npm
+  apk add build-base cmake go rust cargo
+HELP
+    ;;
+  net)
+    cat <<'HELP'
+LiTer Windows — Networking & Remote
+===================================
+  ssh user@host                  Connect via SSH (openssh-client preinstalled)
+  apk add mosh nmap bind-tools   Install Mosh, Nmap, and dig/nslookup
+  ls /mnt/c /mnt/d               Access Windows C:\ and D:\ drives directly
+HELP
+    ;;
+  *)
+    cat <<'HELP'
+LiTer — Linux Terminal for Windows (Alpine WSL2 + Docker)
+=========================================================
+  apk update / apk add <pkg>     Install Alpine packages
+  liter-help docker              Docker Engine & Compose commands
+  liter-help disk                Disk (sparseVhd) & RAM management
+  liter-help dev                 Common dev tools (Python, Node, Go, Vim)
+  liter-help net                 SSH, networking, and Windows drives
+  clip-get / clip-set            Read/write Windows clipboard from CLI
+HELP
+    ;;
+esac
+EOF
+chmod 755 /usr/local/bin/liter-help
+
+mkdir -p /etc/profile.d
+cat > /etc/profile.d/liter.sh <<'EOF'
+export TERM=xterm-256color
+export COLORTERM=truecolor
+export PS1='\[\033[01;32m\]\u@liter\[\033[00m\]:\[\033[01;34m\]\w\[\033[00m\]\$ '
+alias ls='ls --color=auto'
+alias ll='ls -la --color=auto'
+alias grep='grep --color=auto'
+
+if [ -x /usr/local/bin/liter-boot.sh ] && ! pgrep -x dockerd >/dev/null 2>&1; then
+    /usr/local/bin/liter-boot.sh
+fi
+
+command_not_found_handle() {
+    local cmd=""$1""
+    local pkg=""""
+    case ""$cmd"" in
+        vim|vi) pkg=""vim"" ;;
+        nano) pkg=""nano"" ;;
+        git) pkg=""git"" ;;
+        curl) pkg=""curl"" ;;
+        wget) pkg=""wget"" ;;
+        ssh|scp|sftp) pkg=""openssh-client"" ;;
+        sshd) pkg=""openssh-server"" ;;
+        python|python3) pkg=""python3"" ;;
+        pip|pip3) pkg=""py3-pip"" ;;
+        node|npm|npx) pkg=""nodejs npm"" ;;
+        gcc|g++|make) pkg=""build-base"" ;;
+        cmake) pkg=""cmake"" ;;
+        go) pkg=""go"" ;;
+        rustc|cargo) pkg=""rust cargo"" ;;
+        htop) pkg=""htop"" ;;
+        btop) pkg=""btop"" ;;
+        tmux) pkg=""tmux"" ;;
+        jq) pkg=""jq"" ;;
+        zip) pkg=""zip"" ;;
+        unzip) pkg=""unzip"" ;;
+        rsync) pkg=""rsync"" ;;
+        tree) pkg=""tree"" ;;
+        nmap) pkg=""nmap"" ;;
+        dig|nslookup) pkg=""bind-tools"" ;;
+        neofetch|fastfetch) pkg=""fastfetch"" ;;
+        sqlite3) pkg=""sqlite"" ;;
+        nginx) pkg=""nginx"" ;;
+        redis-server|redis-cli) pkg=""redis"" ;;
+    esac
+
+    if [ -n ""$pkg"" ]; then
+        if [ ""$cmd"" = ""neofetch"" ]; then
+            printf ""\033[33mNote:\033[0m Recommending '\033[32mfastfetch\033[0m' instead of neofetch.\n"" >&2
+        fi
+        printf ""\033[33mCommand '%s' not found\033[0m (package: \033[32m%s\033[0m).\n"" ""$cmd"" ""$pkg"" >&2
+        if [ -t 0 ] && [ -t 1 ]; then
+            printf ""Install '%s' now? [y/N] "" ""$pkg"" >&2
+            local ans=""""
+            read -r ans
+            case ""$ans"" in
+                [yY]|[yY][eE][sS])
+                    apk add --no-cache $pkg
+                    return $?
+                    ;;
+            esac
+        fi
+        printf ""Install manually with: \033[36mapk add %s\033[0m\n"" ""$pkg"" >&2
+    else
+        printf ""\033[33mCommand '%s' not found.\033[0m\n"" ""$cmd"" >&2
+        printf ""Search Alpine packages: \033[36mapk search %s\033[0m\n"" ""$cmd"" >&2
+        printf ""Type \033[32mliter-help\033[0m for usage and Docker commands.\n"" >&2
+    fi
+    return 127
+}
+EOF
+chmod 644 /etc/profile.d/liter.sh
+
+cat > /root/.bashrc <<'EOF'
+[ -f /etc/profile.d/liter.sh ] && . /etc/profile.d/liter.sh
+EOF
+cat > /root/.bash_profile <<'EOF'
+[ -f /root/.bashrc ] && . /root/.bashrc
+EOF
+";
+    }
+}

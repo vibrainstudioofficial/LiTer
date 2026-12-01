@@ -1,0 +1,12 @@
+# Recommended RAM-saving WSL2 configuration for LiTer Windows
+# Copy to: C:\Users\<YourUser>\.wslconfig (restart WSL via `wsl --shutdown` to apply)
+
+[wsl2]
+memory=2GB
+processors=4
+swap=1GB
+localhostForwarding=true
+
+[experimental]
+autoMemoryReclaim=gradual
+sparseVhd=true

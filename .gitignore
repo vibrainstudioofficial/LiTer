@@ -1,0 +1,37 @@
+# Gradle & Android build outputs
+**/.gradle/
+**/.kotlin/
+**/build/
+**/captures/
+**/.cxx/
+**/.externalNativeBuild/
+
+# Local environment & IDE
+**/local.properties
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Generated release binaries & large downloadable assets (distribute via GitHub Releases)
+*.apk
+*.aab
+*.exe
+*.deb
+**/assets/debian-arm64-rootfs.tar.xz
+
+# Temporary script directories & runtime data
+**/scripts/tmp_*/
+**/scripts/*.tar.gz
+**/__pycache__/
+*.pyc
+linux/deb_build/
+windows/data/
+windows/wsl/
+windows/containers/
+windows/cache/
+wsl/
+containers/
+cache/
+*.vhdx
+
