@@ -3,18 +3,36 @@
 | |   (_)_   _|__ _ __
 | |   | | | |/ _ \ '__|
 | |___| | | |  __/ |
-|_____|_| |_|\___|_|    Linux Terminal for Android (Debian ARM64)
+|_____|_| |_|\___|_|    Cross-Platform Linux Terminal & Docker Workspace
 ```
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+[![Version](https://img.shields.io/badge/Version-1.0.0-brightgreen.svg)](https://github.com/vibrainstudioofficial/LiTer/releases/tag/v1.0.0)
 [![Android](https://img.shields.io/badge/Android-Debian%20ARM64%20(PRoot)-green.svg)](#android-debian-arm64-via-proot)
 [![Windows](https://img.shields.io/badge/Windows-Alpine%20WSL2%20%2B%20Docker-blue.svg)](#windows-alpine-wsl2--native-docker)
 [![Linux](https://img.shields.io/badge/Linux-Debian%20Homelab%20Dashboard-purple.svg)](#linux--debian-homelab-dashboard)
 
-**LiTer** (*Linux Terminal*) adalah ekosistem terminal & pengelola container Linux minimalis lintas platform:
-- **`android/`** — Emulator terminal Linux murni untuk Android (`arm64-v8a`) yang menjalankan **Debian 13 ARM64** secara penuh via **PRoot** tanpa *root*.
-- **`windows/`** — Dashboard GUI Dark-Mode **LiTer.exe** (~127 KB, gaya Laragon) untuk **Alpine WSL2 + Native Docker Engine & Compose** lengkap dengan **Multi-Module Create Project**, **Quick Presets**, deteksi bentrok port, dan folder `containers\`.
-- **`linux/`** — **LiTer Homelab** (Web Dashboard ringan + paket `.deb` + `systemd` service) untuk **Debian / Ubuntu** Desktop, Mini-PC Homelab, maupun VPS.
+**LiTer** (*Linux Terminal*) adalah ekosistem terminal & pengelola *environment* Linux minimalis lintas platform. Meski membawa identitas dan gaya kerja yang seragam, **setiap platform memiliki fungsi dan fokus berbeda** sesuai kapabilitas OS masing-masing:
+
+---
+
+## Perbedaan Fungsi LiTer di Android, Windows, dan Linux
+
+| Aspek | **LiTer Android** (`LiTer.apk`) | **LiTer Windows** (`LiTer.exe`) | **LiTer Linux / Debian** (`liter-homelab`) |
+| :--- | :--- | :--- | :--- |
+| **Peran Utama** | **Mobile Linux CLI Workstation & Remote Client** (di HP / Tablet) | **Lightweight Local Docker Workstation** (pengganti Docker Desktop bergaya Laragon) | **Managed Homelab & Server Dashboard** (untuk Debian/Ubuntu Desktop, Mini-PC, & VPS) |
+| **Bentuk Aplikasi** | Aplikasi Android native (Emulator Terminal Linux + Multi-Tab) | Aplikasi Desktop Windows (`WinForms` Dark Dashboard + Terminal launcher) | Web Dashboard (`http://localhost:9090` / LAN) + service `systemd` + CLI |
+| **Engine / Distro Host** | **Debian 13 (Trixie) ARM64** berjalan di user-space via **PRoot** (tanpa *root*) | **Alpine Linux x86_64** (~3.4 MB) di atas **WSL2** (`sparseVhd=true`, hemat RAM & disk) | **Docker Engine Native** langsung di atas kernel Debian / Ubuntu (tanpa VM/WSL) |
+| **Package Manager Host** | `apt` / `dpkg` (repositori resmi Debian ARM64) | `apk` (untuk host Alpine) + **Docker Compose** (untuk stack aplikasi) | `apt` (Debian host) + **Docker Compose** (untuk stack aplikasi) |
+| **Docker Daemon Lokal (`dockerd`)** | ❌ Tidak didukung (diblokir kernel Android non-root) — pakai **Docker Remote CLI** via SSH | ✅ **Didukung penuh & otomatis terinstall** (termasuk `docker compose` & autostart) | ✅ **Didukung penuh** (mengelola Docker Engine & container native Debian) |
+| **Multi-Module Create Project UI** | ❌ Fokus CLI terminal murni + `liter-help` & install interaktif `[y/N]` | ✅ **Ada** (Desktop modal: Quick Presets, 14 modul, deteksi port bentrok, `containers\`) | ✅ **Ada** (Web modal: Quick Presets, 14 modul, deteksi port bentrok, `/opt/liter/containers`) |
+| **Akses Remote / LAN** | Mengakses server/homelab lewat `ssh`, `mosh`, atau `DOCKER_HOST=ssh://...` | Lokal di PC Windows (`localhost:<port>`), bisa dihentikan ke **0 MB RAM** (`Stop All`) | Bisa diakses dari **browser HP/tablet di jaringan LAN** (`http://<ip-server>:9090`) |
+| **Integrasi Khas OS** | Tombol `PASTE`, Share Intent, `clip-get`/`clip-set`, akses `/sdcard` | Folder mandiri (`wsl\` + `containers\`), `.wslconfig`, Task Scheduler autostart | Ikon & menu Debian Desktop (`.desktop`), `systemd` autostart, live container logs |
+
+### Bagaimana Ketiganya Saling Melengkapi?
+- **Di Tablet / HP (`LiTer.apk`):** jalankan `ssh`, `git`, `python3`, `nodejs`, editor `nano`/`vim`, atau kendalikan Docker yang ada di PC/Server melalui `DOCKER_HOST=ssh://user@ip-server`.
+- **Di Laptop / PC Windows (`LiTer.exe`):** bangun & jalankan proyek multi-container (PHP+SQLite, WordPress, Node+Postgres+Redis, dll.) lewat dashboard ala Laragon tanpa beratnya Docker Desktop.
+- **Di Mini-PC / Server Debian (`liter-homelab`):** kelola seluruh container homelab 24/7 lewat dashboard web yang ringan, dan pantau atau jalankan stack langsung dari browser laptop maupun tablet Android kamu!
 
 ---
 
