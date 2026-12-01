@@ -20,8 +20,9 @@ Thumbs.db
 *.deb
 **/assets/debian-arm64-rootfs.tar.xz
 
-# Local launch drafts & notes
+# Local launch drafts, landing page & notes
 dokumen/launch.md
+landingpage/
 
 # Temporary script directories & runtime data
 **/scripts/tmp_*/
