@@ -7,7 +7,7 @@
 ```
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-1.0.1-brightgreen.svg)](https://github.com/vibrainstudioofficial/LiTer/releases/tag/v1.0.1)
+[![Version](https://img.shields.io/badge/Version-1.0.2-brightgreen.svg)](https://github.com/vibrainstudioofficial/LiTer/releases/tag/v1.0.2)
 [![Android](https://img.shields.io/badge/Android-Debian%20ARM64%20(PRoot)-green.svg)](#android-debian-arm64-via-proot)
 [![Windows](https://img.shields.io/badge/Windows-Alpine%20WSL2%20%2B%20Docker-blue.svg)](#windows-alpine-wsl2--native-docker)
 [![Linux](https://img.shields.io/badge/Linux-Debian%20Homelab%20Dashboard-purple.svg)](#linux--debian-homelab-dashboard)
@@ -124,7 +124,7 @@ sudo bash install.sh          # Install python3, Docker, & aktifkan systemd serv
 ```
 Atau install langsung lewat paket `.deb`:
 ```bash
-sudo apt install ./liter-homelab_1.0.1_all.deb
+sudo apt install ./liter-homelab_1.0.2_all.deb
 ```
 
 Panduan lengkap versi Debian/Linux tersedia di [`linux/README.md`](linux/README.md).

@@ -1114,8 +1114,11 @@ namespace LiTerWindows
             if (on.Contains("nginx"))
                 sb.AppendLine("   • File HTML : containers\\" + proj + "\\html\\");
             if (on.Contains("wordpress"))
-                sb.AppendLine("   • File WP   : containers\\" + proj + "\\wp_html\\");
-            sb.AppendLine("   • Data Aman : containers\\" + proj + "\\data\\ (tidak hilang saat Stop)");
+                sb.AppendLine("   • WordPress : Docker Volume (WSL2 ext4 — boot & akses jauh lebih cepat)");
+            if (on.Contains("mysql") || on.Contains("mariadb") || on.Contains("postgres") || on.Contains("redis") || on.Contains("n8n"))
+                sb.AppendLine("   • Data DB   : Docker Volume (WSL2 ext4 — aman saat Stop/Start & cepat)");
+            else
+                sb.AppendLine("   • Data Aman : containers\\" + proj + "\\data\\ (tidak hilang saat Stop)");
 
             sb.AppendLine();
             sb.AppendLine("3. CARA KONEKSI ANTAR-MODUL (JANGAN PAKAI localhost DARI DALAM APP!):");
@@ -1310,6 +1313,7 @@ namespace LiTerWindows
             };
 
             int rc = 1;
+            bool httpReady = false;
             try
             {
                 rc = await Task.Run(() =>
@@ -1324,7 +1328,20 @@ namespace LiTerWindows
                     }
 
                     append("[LiTer] Menjalankan: docker compose up -d");
-                    return LiTerEngine.ComposeUp(proj, append);
+                    int upRc = LiTerEngine.ComposeUp(proj, append);
+                    if (upRc == 0 && primaryHttpPort > 0)
+                    {
+                        if (!IsDisposed)
+                        {
+                            BeginInvoke(new Action(() =>
+                            {
+                                lblBuildTitle.ForeColor = Theme.AccentAmber;
+                                lblBuildTitle.Text = "⏳ Container aktif — menunggu layanan siap di http://localhost:" + primaryHttpPort + " ...";
+                            }));
+                        }
+                        httpReady = LiTerEngine.WaitForHttpReady(primaryHttpPort, 40, append);
+                    }
+                    return upRc;
                 });
             }
             catch (Exception ex)
@@ -1343,10 +1360,18 @@ namespace LiTerWindows
                 BuildAlreadyCompleted = true;
                 RunAfterSave = true;
                 lblBuildTitle.ForeColor = Theme.AccentGreen;
-                lblBuildTitle.Text = "✓ Project '" + proj + "' berhasil di-build & sedang berjalan!";
+                lblBuildTitle.Text = primaryHttpPort > 0
+                    ? (httpReady
+                        ? "✓ Project '" + proj + "' siap dibuka di browser (http://localhost:" + primaryHttpPort + ")!"
+                        : "✓ Container '" + proj + "' berjalan (layanan masih inisialisasi — coba buka browser beberapa detik lagi).")
+                    : "✓ Project '" + proj + "' berhasil di-build & sedang berjalan!";
                 btnBuildOpenBrowser.Visible = primaryHttpPort > 0;
                 btnBuildDone.Text = "✓ Selesai";
-                append("[LiTer] Selesai! Container aktif" + (primaryHttpPort > 0 ? " -> http://localhost:" + primaryHttpPort : "."));
+                append(primaryHttpPort > 0
+                    ? (httpReady
+                        ? "[LiTer] Siap! Layanan merespons di http://localhost:" + primaryHttpPort
+                        : "[LiTer] Container aktif. Jika browser belum terbuka, tunggu beberapa detik lalu refresh http://localhost:" + primaryHttpPort)
+                    : "[LiTer] Selesai! Container aktif.");
             }
             else
             {
@@ -1541,6 +1566,7 @@ namespace LiTerWindows
             }
             string linkedDb = hasMysql ? "mysql" : (hasMariadb ? "mariadb" : null);
 
+            var namedVolumes = new List<string>();
             var sb = new StringBuilder();
             sb.AppendLine("# Docker Compose otomatis untuk project: " + proj);
             sb.AppendLine("services:");
@@ -1609,8 +1635,14 @@ namespace LiTerWindows
                         sb.AppendLine("      MYSQL_ROOT_PASSWORD: \"" + dbPass + "\"");
                         sb.AppendLine("      MYSQL_DATABASE: \"" + dbName + "\"");
                         sb.AppendLine("    ports: [\"" + port + ":3306\"]");
-                        sb.AppendLine("    volumes: [\"./data/mysql:/var/lib/mysql\"]");
+                        sb.AppendLine("    volumes: [\"mysql_data:/var/lib/mysql\"]");
+                        sb.AppendLine("    healthcheck:");
+                        sb.AppendLine("      test: [\"CMD-SHELL\", \"mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent\"]");
+                        sb.AppendLine("      interval: 3s");
+                        sb.AppendLine("      timeout: 3s");
+                        sb.AppendLine("      retries: 20");
                         sb.AppendLine("    networks: [app-net]");
+                        namedVolumes.Add("mysql_data");
                         break;
                     case "mariadb":
                         sb.AppendLine("  mariadb:");
@@ -1621,8 +1653,14 @@ namespace LiTerWindows
                         sb.AppendLine("      MARIADB_ROOT_PASSWORD: \"" + dbPass + "\"");
                         sb.AppendLine("      MARIADB_DATABASE: \"" + dbName + "\"");
                         sb.AppendLine("    ports: [\"" + port + ":3306\"]");
-                        sb.AppendLine("    volumes: [\"./data/mariadb:/var/lib/mysql\"]");
+                        sb.AppendLine("    volumes: [\"mariadb_data:/var/lib/mysql\"]");
+                        sb.AppendLine("    healthcheck:");
+                        sb.AppendLine("      test: [\"CMD\", \"healthcheck.sh\", \"--connect\", \"--innodb_initialized\"]");
+                        sb.AppendLine("      interval: 3s");
+                        sb.AppendLine("      timeout: 3s");
+                        sb.AppendLine("      retries: 20");
                         sb.AppendLine("    networks: [app-net]");
+                        namedVolumes.Add("mariadb_data");
                         break;
                     case "postgres":
                         sb.AppendLine("  postgres:");
@@ -1634,8 +1672,14 @@ namespace LiTerWindows
                         sb.AppendLine("      POSTGRES_PASSWORD: \"" + dbPass + "\"");
                         sb.AppendLine("      POSTGRES_DB: \"" + dbName + "\"");
                         sb.AppendLine("    ports: [\"" + port + ":5432\"]");
-                        sb.AppendLine("    volumes: [\"./data/postgres:/var/lib/postgresql/data\"]");
+                        sb.AppendLine("    volumes: [\"postgres_data:/var/lib/postgresql/data\"]");
+                        sb.AppendLine("    healthcheck:");
+                        sb.AppendLine("      test: [\"CMD-SHELL\", \"pg_isready -U postgres\"]");
+                        sb.AppendLine("      interval: 3s");
+                        sb.AppendLine("      timeout: 3s");
+                        sb.AppendLine("      retries: 15");
                         sb.AppendLine("    networks: [app-net]");
+                        namedVolumes.Add("postgres_data");
                         break;
                     case "redis":
                         sb.AppendLine("  redis:");
@@ -1644,8 +1688,9 @@ namespace LiTerWindows
                         sb.AppendLine("    command: [\"redis-server\", \"--appendonly\", \"yes\"]");
                         sb.AppendLine("    restart: unless-stopped");
                         sb.AppendLine("    ports: [\"" + port + ":6379\"]");
-                        sb.AppendLine("    volumes: [\"./data/redis:/data\"]");
+                        sb.AppendLine("    volumes: [\"redis_data:/data\"]");
                         sb.AppendLine("    networks: [app-net]");
+                        namedVolumes.Add("redis_data");
                         break;
                     case "phpmyadmin":
                         sb.AppendLine("  phpmyadmin:");
@@ -1654,7 +1699,9 @@ namespace LiTerWindows
                         sb.AppendLine("    restart: unless-stopped");
                         if (linkedDb != null)
                         {
-                            sb.AppendLine("    depends_on: [" + linkedDb + "]");
+                            sb.AppendLine("    depends_on:");
+                            sb.AppendLine("      " + linkedDb + ":");
+                            sb.AppendLine("        condition: service_healthy");
                             sb.AppendLine("    environment: { PMA_HOST: \"" + linkedDb + "\", PMA_ARBITRARY: \"1\" }");
                         }
                         else sb.AppendLine("    environment: { PMA_ARBITRARY: \"1\" }");
@@ -1676,7 +1723,9 @@ namespace LiTerWindows
                         sb.AppendLine("    restart: unless-stopped");
                         if (linkedDb != null)
                         {
-                            sb.AppendLine("    depends_on: [" + linkedDb + "]");
+                            sb.AppendLine("    depends_on:");
+                            sb.AppendLine("      " + linkedDb + ":");
+                            sb.AppendLine("        condition: service_healthy");
                             sb.AppendLine("    environment:");
                             sb.AppendLine("      WORDPRESS_DB_HOST: \"" + linkedDb + ":3306\"");
                             sb.AppendLine("      WORDPRESS_DB_USER: \"root\"");
@@ -1684,8 +1733,9 @@ namespace LiTerWindows
                             sb.AppendLine("      WORDPRESS_DB_NAME: \"" + dbName + "\"");
                         }
                         sb.AppendLine("    ports: [\"" + port + ":80\"]");
-                        sb.AppendLine("    volumes: [\"./wp_html:/var/www/html\"]");
+                        sb.AppendLine("    volumes: [\"wp_html:/var/www/html\"]");
                         sb.AppendLine("    networks: [app-net]");
+                        namedVolumes.Add("wp_html");
                         break;
                     case "n8n":
                         sb.AppendLine("  n8n:");
@@ -1693,8 +1743,9 @@ namespace LiTerWindows
                         sb.AppendLine("    container_name: " + cname);
                         sb.AppendLine("    restart: unless-stopped");
                         sb.AppendLine("    ports: [\"" + port + ":5678\"]");
-                        sb.AppendLine("    volumes: [\"./data/n8n:/home/node/.n8n\"]");
+                        sb.AppendLine("    volumes: [\"n8n_data:/home/node/.n8n\"]");
                         sb.AppendLine("    networks: [app-net]");
+                        namedVolumes.Add("n8n_data");
                         break;
                     case "mailpit":
                         sb.AppendLine("  mailpit:");
@@ -1727,6 +1778,14 @@ namespace LiTerWindows
                 if (!string.IsNullOrWhiteSpace(txtCustomVol.Text))
                     sb.AppendLine("    volumes: [\"" + txtCustomVol.Text.Trim() + "\"]");
                 sb.AppendLine("    networks: [app-net]");
+                sb.AppendLine();
+            }
+
+            if (namedVolumes.Count > 0)
+            {
+                sb.AppendLine("volumes:");
+                foreach (string v in namedVolumes)
+                    sb.AppendLine("  " + v + ":");
                 sb.AppendLine();
             }
 

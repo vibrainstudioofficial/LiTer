@@ -14,14 +14,14 @@ using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-[assembly: AssemblyVersion("1.0.1.0")]
-[assembly: AssemblyFileVersion("1.0.1.0")]
+[assembly: AssemblyVersion("1.0.2.0")]
+[assembly: AssemblyFileVersion("1.0.2.0")]
 
 namespace LiTerWindows
 {
     internal static class Program
     {
-        internal const string AppVersion = "1.0.1";
+        internal const string AppVersion = "1.0.2";
         internal const string DistroName = "LiTer";
         internal const string TaskName = "LiTer-Docker-Autostart";
         internal const string FallbackAlpineUrl =
@@ -220,7 +220,7 @@ namespace LiTerWindows
             Directory.CreateDirectory(Program.ContainersDir);
 
             BuildUi();
-            liveStatusTimer = new Timer { Interval = 4000 };
+            liveStatusTimer = new Timer { Interval = 7000 };
             liveStatusTimer.Tick += async (s, e) =>
             {
                 if (busy || isRefreshing || !Visible || WindowState == FormWindowState.Minimized) return;
@@ -491,7 +491,7 @@ namespace LiTerWindows
 
             btnStackBrowser = MakeModernBtn("🌐 Open", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentBlue, 92, 32);
             btnStackBrowser.Margin = new Padding(0, 0, 8, 0);
-            btnStackBrowser.Click += (s, e) => OnOpenStackBrowser();
+            btnStackBrowser.Click += async (s, e) => await OnOpenStackBrowserAsync();
 
             btnStackDelete = MakeModernBtn("🗑 Hapus", Color.FromArgb(58, 26, 34), Color.FromArgb(80, 34, 44), Theme.AccentRed, 96, 32);
             btnStackDelete.Click += async (s, e) => await OnDeleteStackAsync();
@@ -915,8 +915,9 @@ namespace LiTerWindows
             if (!silent) SetBusy(true);
             try
             {
-                var info = await Task.Run(() => LiTerEngine.GetStatus());
-                var stacks = await Task.Run(() => LiTerEngine.ListStacks(info.DistroInstalled && info.DockerRunning));
+                string runningPsLines = null;
+                var info = await Task.Run(() => LiTerEngine.GetStatus(!silent, out runningPsLines));
+                var stacks = await Task.Run(() => LiTerEngine.ListStacks(info.DistroInstalled && info.DockerRunning, runningPsLines));
                 isInstalled = info.DistroInstalled;
                 isAutostartOn = info.AutostartEnabled;
 
@@ -1120,9 +1121,24 @@ namespace LiTerWindows
             AppendLog("Menjalankan stack '" + stackName + "' (docker compose up -d)...");
             try
             {
-                int rc = await Task.Run(() => LiTerEngine.ComposeUp(stackName, AppendLog));
+                int hostPort = 0;
+                foreach (var item in currentStacks)
+                {
+                    if (string.Equals(item.Name, stackName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        hostPort = item.HostPort;
+                        break;
+                    }
+                }
+                int rc = await Task.Run(() =>
+                {
+                    int upRc = LiTerEngine.ComposeUp(stackName, AppendLog);
+                    if (upRc == 0 && hostPort > 0)
+                        LiTerEngine.WaitForHttpReady(hostPort, 30, AppendLog);
+                    return upRc;
+                });
                 AppendLog(rc == 0
-                    ? "Stack '" + stackName + "' berhasil dijalankan!"
+                    ? "Stack '" + stackName + "' berhasil dijalankan" + (hostPort > 0 ? " (http://localhost:" + hostPort + ")" : "!")
                     : "docker compose up selesai dengan kode " + rc);
             }
             catch (Exception ex)
@@ -1158,7 +1174,7 @@ namespace LiTerWindows
             await RefreshStatusAsync();
         }
 
-        private void OnOpenStackBrowser()
+        private async Task OnOpenStackBrowserAsync()
         {
             var st = GetSelectedStack();
             if (st == null) return;
@@ -1169,7 +1185,23 @@ namespace LiTerWindows
                 return;
             }
             string url = "http://localhost:" + st.HostPort;
-            AppendLog("Membuka browser: " + url);
+            bool readyNow = await Task.Run(() => LiTerEngine.ProbeHttpOnce(st.HostPort));
+            if (!readyNow)
+            {
+                AppendLog("Layanan " + url + " belum merespons — menunggu hingga siap (maks 20 detik)...");
+                SetBusy(true);
+                try
+                {
+                    readyNow = await Task.Run(() => LiTerEngine.WaitForHttpReady(st.HostPort, 20, AppendLog));
+                }
+                finally
+                {
+                    SetBusy(false);
+                }
+            }
+            AppendLog(readyNow
+                ? "Membuka browser: " + url
+                : "Membuka browser: " + url + " (jika belum tampil, tunggu beberapa detik lalu refresh)");
             Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
         }
 
@@ -1626,16 +1658,26 @@ namespace LiTerWindows
             return map;
         }
 
-        public static List<StackInfo> ListStacks(bool checkRunningDocker)
+        public static List<StackInfo> ListStacks(bool checkRunningDocker, string preloadedRunningLines = null)
         {
             var result = new List<StackInfo>();
             Directory.CreateDirectory(Program.ContainersDir);
 
             int rc = 0;
-            string runningLines = checkRunningDocker
-                ? RunProcessStdout("wsl.exe", "-d " + Program.DistroName + " -- /bin/sh -c \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin docker ps --format '{{.Names}}|{{.Labels}}' 2>/dev/null\"", out rc)
-                : "";
-            if (checkRunningDocker && rc != 0) runningLines = "";
+            string runningLines;
+            if (!checkRunningDocker)
+            {
+                runningLines = "";
+            }
+            else if (preloadedRunningLines != null)
+            {
+                runningLines = preloadedRunningLines;
+            }
+            else
+            {
+                runningLines = RunProcessStdout("wsl.exe", "-d " + Program.DistroName + " -- /bin/sh -c \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin docker ps --format '{{.Names}}|{{.Labels}}' 2>/dev/null\"", out rc);
+                if (rc != 0) runningLines = "";
+            }
 
             var runningNames = new List<string>();
             var runningComposeProjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1808,8 +1850,69 @@ namespace LiTerWindows
             return RunProcessStream("wsl.exe",
                 "-d " + Program.DistroName + " -- /bin/sh -c \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; cd '" + wslDir + "' && docker compose " + flags + "\"", log);
         }
-        public static StatusInfo GetStatus()
+        public static bool ProbeHttpOnce(int port)
         {
+            if (port <= 0) return false;
+            try
+            {
+                var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/");
+                req.Method = "GET";
+                req.Timeout = 1500;
+                req.ReadWriteTimeout = 1500;
+                req.AllowAutoRedirect = false;
+                req.Proxy = null;
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                {
+                    int code = (int)resp.StatusCode;
+                    return code >= 100 && code < 500;
+                }
+            }
+            catch (WebException wex)
+            {
+                var resp = wex.Response as HttpWebResponse;
+                if (resp != null)
+                {
+                    int code = (int)resp.StatusCode;
+                    resp.Dispose();
+                    return code >= 100 && code < 500;
+                }
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static bool WaitForHttpReady(int port, int maxWaitSeconds, Action<string> log)
+        {
+            if (port <= 0) return true;
+            var sw = Stopwatch.StartNew();
+            int lastLogSec = -3;
+            while (sw.Elapsed.TotalSeconds < maxWaitSeconds)
+            {
+                if (ProbeHttpOnce(port))
+                {
+                    Log(log, "Layanan siap merespons di http://localhost:" + port + " (" + sw.Elapsed.TotalSeconds.ToString("0.0") + " detik).");
+                    return true;
+                }
+                int sec = (int)sw.Elapsed.TotalSeconds;
+                if (sec - lastLogSec >= 3)
+                {
+                    lastLogSec = sec;
+                    Log(log, "Menunggu layanan siap di http://localhost:" + port + "... (" + sec + "d)");
+                }
+                System.Threading.Thread.Sleep(600);
+            }
+            return false;
+        }
+
+        private static bool cachedAutostartLoaded;
+        private static bool cachedAutostartEnabled;
+
+        public static StatusInfo GetStatus(bool refreshAutostart, out string runningPsLines)
+        {
+            runningPsLines = "";
             var info = new StatusInfo();
             info.DistroInstalled = IsDistroInstalled();
             if (info.DistroInstalled)
@@ -1819,21 +1922,38 @@ namespace LiTerWindows
                 bool distroRunning = ContainsLine(running, Program.DistroName);
                 if (distroRunning)
                 {
-                    // Note: BusyBox `pgrep -x dockerd` returns empty on Alpine; verify the live Docker API socket instead.
+                    // Single combined WSL probe for Docker ServerVersion + running containers (avoids spawning multiple wsl.exe processes per poll)
                     int dvRc;
-                    string dv = RunProcessStdout("wsl.exe",
-                        "-d " + Program.DistroName + " -- /bin/sh -c \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin [ -S /var/run/docker.sock ] && docker info --format '{{.ServerVersion}}' 2>/dev/null\"",
+                    string combined = RunProcessStdout("wsl.exe",
+                        "-d " + Program.DistroName + " -- /bin/sh -c \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; if [ -S /var/run/docker.sock ]; then v=$(docker info --format '{{.ServerVersion}}' 2>/dev/null); if [ -n \\\"$v\\\" ]; then echo \\\"VER:$v\\\"; docker ps --format '{{.Names}}|{{.Labels}}' 2>/dev/null; fi; fi\"",
                         out dvRc);
-                    if (dvRc == 0 && !string.IsNullOrWhiteSpace(dv))
+                    if (dvRc == 0 && !string.IsNullOrWhiteSpace(combined))
                     {
-                        info.DockerRunning = true;
-                        info.DockerVersion = dv.Trim();
+                        var psBuilder = new StringBuilder();
+                        foreach (string rawLine in combined.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                        {
+                            if (rawLine.StartsWith("VER:", StringComparison.Ordinal))
+                            {
+                                info.DockerRunning = true;
+                                info.DockerVersion = rawLine.Substring(4).Trim();
+                            }
+                            else
+                            {
+                                psBuilder.AppendLine(rawLine);
+                            }
+                        }
+                        runningPsLines = psBuilder.ToString();
                     }
                 }
             }
 
-            string task = RunProcessCapture("schtasks.exe", "/Query /TN \"" + Program.TaskName + "\"");
-            info.AutostartEnabled = task.IndexOf(Program.TaskName, StringComparison.OrdinalIgnoreCase) >= 0;
+            if (refreshAutostart || !cachedAutostartLoaded)
+            {
+                string task = RunProcessCapture("schtasks.exe", "/Query /TN \"" + Program.TaskName + "\"");
+                cachedAutostartEnabled = task.IndexOf(Program.TaskName, StringComparison.OrdinalIgnoreCase) >= 0;
+                cachedAutostartLoaded = true;
+            }
+            info.AutostartEnabled = cachedAutostartEnabled;
 
             string vhdx = Path.Combine(Program.WslDir, "ext4.vhdx");
             if (File.Exists(vhdx))
@@ -2018,6 +2138,20 @@ namespace LiTerWindows
 
         public static int StopDistro(Action<string> log)
         {
+            // Gracefully stop running containers & dockerd before terminating WSL so next boot skips crash/dead-shim recovery
+            try
+            {
+                int runningRc;
+                string running = RunProcessStdout("wsl.exe", "-l --running -q", out runningRc);
+                if (ContainsLine(running, Program.DistroName))
+                {
+                    Log(log, "Menghentikan container & dockerd secara bersih...");
+                    RunProcessCapture("wsl.exe",
+                        "-d " + Program.DistroName + " -- /bin/sh -c \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; ids=$(docker ps -q 2>/dev/null); [ -n \\\"$ids\\\" ] && docker stop -t 5 $ids >/dev/null 2>&1; p=$(pidof dockerd 2>/dev/null); [ -n \\\"$p\\\" ] && kill -TERM $p 2>/dev/null && sleep 1\"");
+                }
+            }
+            catch { }
+
             int rc = RunProcessStream("wsl.exe", "--terminate " + Program.DistroName, log);
             if (rc == 0) Log(log, "VM LiTer berhasil dihentikan (RAM dibebaskan).");
             return rc;
