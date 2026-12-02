@@ -36,18 +36,22 @@ appendWindowsPath=true
 EOF
 
 # Auto-boot script: starts dockerd cleanly in the background if not already running
+# Note: WSL [boot] command runs with an empty PATH, so export PATH and pass userland-proxy-path explicitly.
 cat > /usr/local/bin/liter-boot.sh <<'EOF'
 #!/bin/sh
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 mkdir -p /var/log /run
-if ! pgrep -x dockerd >/dev/null 2>&1; then
-    nohup /usr/bin/dockerd >/var/log/dockerd.log 2>&1 </dev/null &
+if ! docker info >/dev/null 2>&1 && ! pgrep -f '/usr/bin/dockerd' >/dev/null 2>&1; then
+    nohup /usr/bin/dockerd --userland-proxy-path=/usr/bin/docker-proxy >/var/log/dockerd.log 2>&1 </dev/null &
 fi
 EOF
 chmod 755 /usr/local/bin/liter-boot.sh
 
-# Keepalive helper used by optional Windows Task Scheduler autostart
+# Keepalive helper used by Dashboard Start All and optional Windows Task Scheduler autostart
 cat > /usr/local/bin/liter-keepalive <<'EOF'
 #!/bin/sh
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+echo $$ > /var/run/liter-keepalive.pid
 /usr/local/bin/liter-boot.sh
 exec sleep infinity
 EOF

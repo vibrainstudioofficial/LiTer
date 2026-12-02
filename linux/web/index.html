@@ -275,6 +275,28 @@
     .mod-hint { font-size: 11px; color: var(--muted); }
     .port-input { width: 78px !important; text-align: center; color: var(--green) !important; font-weight: 600; }
     .port-bad { border-color: var(--red) !important; color: var(--red) !important; }
+    .mod-group-title { font-size: 11px; font-weight: 700; padding: 8px 6px 4px; letter-spacing: 0.03em; }
+    .custom-card { background: #14161e; border: 1px solid var(--border); border-radius: 6px; padding: 10px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 8px; }
+    .stepper { display: flex; gap: 16px; padding: 10px 18px; background: var(--card); border-bottom: 1px solid var(--border); font-size: 12.5px; font-weight: 700; flex-wrap: wrap; }
+    .step-item { color: var(--muted); }
+    .step-item.done { color: var(--green); }
+    .step-item.active { color: var(--blue); }
+    .mode-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 10px; }
+    .mode-card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 20px; display: flex; flex-direction: column; justify-content: space-between; gap: 14px; }
+    .stack-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .stack-card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; cursor: pointer; transition: border-color 0.15s, background 0.15s; }
+    .stack-card:hover { background: var(--card-hover); }
+    .stack-card.active { border-color: var(--green); background: var(--card-hover); }
+    .stack-title { font-weight: 700; font-size: 13.5px; color: var(--text); margin-bottom: 4px; }
+    .stack-card.active .stack-title { color: var(--green); }
+    .stack-sub { font-size: 12px; color: var(--muted); line-height: 1.4; }
+    .guide-box { background: var(--input); border: 1px solid var(--border); border-radius: 6px; padding: 12px; min-height: 270px; max-height: 310px; overflow-y: auto; font-size: 12px; line-height: 1.55; color: #d6def5; white-space: pre-wrap; }
+    .progress-bar { width: 100%; height: 8px; background: var(--card); border-radius: 999px; overflow: hidden; border: 1px solid var(--border); }
+    .progress-fill { height: 100%; width: 35%; background: linear-gradient(90deg, var(--green), var(--blue)); transition: width 0.3s; }
+    .progress-fill.indet { animation: indetMove 1.2s infinite ease-in-out; }
+    @keyframes indetMove { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }
+    .autostart-chk { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 12px; color: var(--text); user-select: none; margin-top: 6px; }
+    .autostart-chk input { accent-color: var(--purple); width: 15px; height: 15px; cursor: pointer; }
     .hidden { display: none !important; }
 
     @media (max-width: 960px) {
@@ -309,6 +331,14 @@
       <div style="display:flex;gap:6px;margin-top:4px;">
         <button class="btn btn-sm" style="flex:1;color:var(--green);" onclick="dockerServiceAction('start')">▶ Docker</button>
         <button class="btn btn-sm" style="flex:1;color:var(--amber);" onclick="dockerServiceAction('restart')">↻ Restart</button>
+      </div>
+      <label class="autostart-chk" title="Jalankan layanan LiTer &amp; Docker otomatis saat Linux boot">
+        <input type="checkbox" id="chkSbAutostart" onchange="toggleAutostart(this.checked)" />
+        <span>Autostart saat Linux nyala</span>
+      </label>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;font-size:11px;color:var(--muted);">
+        <span id="sbVersion" class="mono">v1.0.1</span>
+        <button id="btnUpdateBadge" class="btn btn-sm hidden" style="padding:2px 8px;font-size:11px;color:var(--green);" onclick="triggerLinuxUpdate()">⬆ Update</button>
       </div>
     </div>
   </aside>
@@ -405,6 +435,13 @@
           <div class="kv-row"><span style="color:var(--muted);">Kernel &amp; Arch</span><span id="sysKernel" class="mono">—</span></div>
           <div class="kv-row"><span style="color:var(--muted);">Docker / Compose</span><span id="sysDocker" class="mono">—</span></div>
           <div class="kv-row"><span style="color:var(--muted);">Containers Path</span><span id="sysPath" class="mono">—</span></div>
+          <div class="kv-row">
+            <span style="color:var(--muted);">Versi LiTer</span>
+            <span style="display:flex;align-items:center;gap:8px;">
+              <span id="sysVersion" class="mono">v1.0.1</span>
+              <button class="btn btn-sm" onclick="checkLinuxUpdate(true)">🔄 Cek Update</button>
+            </span>
+          </div>
         </div>
         <div class="card">
           <div class="card-header"><div class="card-title">LAN ACCESS &amp; LITER ANDROID REMOTE</div></div>
@@ -416,60 +453,164 @@
             <button class="btn btn-sm" onclick="dockerServiceAction('restart')">↻ Restart Docker</button>
             <button class="btn btn-sm btn-danger" onclick="dockerServiceAction('stop')">⏹ Stop Docker</button>
           </div>
+          <label class="autostart-chk" style="margin-top:12px;">
+            <input type="checkbox" id="chkSysAutostart" onchange="toggleAutostart(this.checked)" />
+            <span>Jalankan LiTer Homelab &amp; Docker otomatis saat Linux dimulai (systemd)</span>
+          </label>
         </div>
       </div>
     </section>
   </main>
 
-  <!-- Multi-Module Create / Edit Modal -->
+  <!-- Wizard / Manual Create & Edit Modal -->
   <div id="modalBackdrop" class="modal-backdrop">
     <div class="modal">
       <div class="modal-head">
         <span id="modalTitle">Create Project</span>
         <button class="btn btn-sm" onclick="closeModal()">✕</button>
       </div>
-      <div class="modal-body">
-        <div class="form-row">
-          <div class="field">
-            <label>Nama Project (folder di containers/)</label>
-            <input id="inpName" class="mono" value="my-project" oninput="regenYaml()" />
+
+      <div id="wizStepper" class="stepper hidden">
+        <span id="st1" class="step-item active">1. Pilih Tech Stack</span>
+        <span id="st2" class="step-item">2. Template Standar</span>
+        <span id="st3" class="step-item">3. Cek &amp; Yakin</span>
+        <span id="st4" class="step-item">4. Build &amp; Jalankan</span>
+      </div>
+
+      <!-- 0. Mode Chooser -->
+      <div id="viewChoose" class="modal-body">
+        <div>
+          <div style="font-size:17px;font-weight:700;">Pilih Cara Membuat Project</div>
+          <div style="font-size:13px;color:var(--muted);margin-top:4px;">Pemula disarankan pakai Wizard agar otomatis mendapat template standar, cek modul, dan panduan koneksi.</div>
+        </div>
+        <div class="mode-grid">
+          <div class="mode-card" style="border-top:3px solid var(--green);">
+            <div>
+              <div style="font-size:15px;font-weight:700;color:var(--green);margin-bottom:10px;">🪄 Wizard Terpandu (Direkomendasikan)</div>
+              <div style="font-size:13px;line-height:1.6;color:var(--text);">
+                • Step 1: Pilih Tech Stack (PHP, WordPress, Node, Python, n8n)<br/>
+                • Step 2: Pakai template standar &amp; port anti-bentrok<br/>
+                • Step 3: Cek modul &amp; panduan koneksi sebelum jalan<br/>
+                • Step 4: Create + Build dengan log live di modal ini
+              </div>
+            </div>
+            <button class="btn btn-primary" onclick="enterWizard()">Mulai Wizard →</button>
           </div>
-          <div class="field">
-            <label>Database Name (jika pilih DB)</label>
-            <input id="inpDbName" class="mono" value="app_db" oninput="regenYaml()" />
-          </div>
-          <div class="field">
-            <label>DB Root Password</label>
-            <input id="inpDbPass" class="mono" value="liter123" oninput="regenYaml()" />
+          <div class="mode-card" style="border-top:3px solid var(--blue);">
+            <div>
+              <div style="font-size:15px;font-weight:700;color:var(--blue);margin-bottom:10px;">🛠 Mode Manual (Edit Compose Bebas)</div>
+              <div style="font-size:13px;line-height:1.6;color:var(--text);">
+                • Langsung tulis atau paste <code>docker-compose.yml</code> sendiri<br/>
+                • Bebas menyusun multi-service atau image dari Docker Hub<br/>
+                • Tetap dilengkapi deteksi bentrok port Host OS otomatis<br/>
+                • Bisa Simpan Saja atau Simpan &amp; Build Live
+              </div>
+            </div>
+            <button class="btn" style="color:var(--blue);" onclick="enterManual(false)">Buka Mode Manual →</button>
           </div>
         </div>
-
-        <div id="presetRow" class="presets">
-          <span style="font-size:12px;color:var(--muted);font-weight:700;">Quick Preset:</span>
-          <button class="btn btn-sm" onclick="applyPreset(['php','sqliteweb'],'php-sqlite-app')">PHP + SQLite</button>
-          <button class="btn btn-sm" onclick="applyPreset(['php','mysql'],'php-mysql-app')">PHP + MySQL</button>
-          <button class="btn btn-sm" onclick="applyPreset(['wordpress','mariadb'],'wordpress-site')">WordPress</button>
-          <button class="btn btn-sm" onclick="applyPreset(['nodejs','postgres','redis'],'node-api')">Node + Postgres + Redis</button>
-          <button class="btn btn-sm" onclick="applyPreset([],'my-project')">Reset</button>
+        <div class="modal-foot" style="margin:6px -16px -16px;">
+          <button class="btn" onclick="closeModal()">Batal</button>
         </div>
+      </div>
 
-        <div class="split-grid">
-          <div>
-            <div style="font-size:11px;font-weight:700;color:var(--green);margin-bottom:6px;">CENTANG MODUL &amp; PORT:</div>
-            <div id="modList" class="mod-list"></div>
+      <!-- 1. Wizard Step 1: Tech Stack -->
+      <div id="viewWiz1" class="modal-body hidden">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+          <div style="font-size:14px;font-weight:700;">Pilih Tech Stack yang ingin kamu buat:</div>
+          <div class="field" style="display:flex;align-items:center;gap:8px;">
+            <label style="margin:0;">Nama Project:</label>
+            <input id="inpWizName" class="mono" style="width:220px;" value="php-sqlite-app" />
           </div>
-          <div style="display:flex;flex-direction:column;gap:6px;">
-            <div style="font-size:11px;font-weight:700;color:var(--muted);">DOCKER-COMPOSE.YML (AUTO-GENERATED):</div>
-            <textarea id="inpYaml" class="mono" style="flex:1;min-height:290px;" oninput="if(isEditMode) validatePorts()"></textarea>
-            <div id="depHint" style="font-size:12px;font-weight:600;"></div>
-            <div id="portWarn" style="font-size:12px;font-weight:600;"></div>
+        </div>
+        <div id="stackGrid" class="stack-grid"></div>
+        <div class="modal-foot" style="margin:6px -16px -16px;justify-content:space-between;">
+          <button class="btn" onclick="showModalView('choose')">← Kembali</button>
+          <button class="btn btn-primary" onclick="goWizStep2()">Lanjut: Template Standar →</button>
+        </div>
+      </div>
+
+      <!-- 2. Wizard Step 2: Standar Template -->
+      <div id="viewWiz2" class="modal-body hidden">
+        <div id="wiz2Note" style="background:var(--card);border:1px solid var(--border);border-radius:8px;padding:10px 14px;font-size:12.5px;color:var(--blue);"></div>
+        <div id="wiz2DbBox" class="form-row hidden" style="grid-template-columns:1fr 1fr;">
+          <div class="field"><label>Database Name</label><input id="inpWizDbName" class="mono" value="app_db" /></div>
+          <div class="field"><label>DB Root Password</label><input id="inpWizDbPass" class="mono" value="liter123" /></div>
+        </div>
+        <div id="wiz2CustomBox" class="custom-card hidden">
+          <div style="display:grid;grid-template-columns:2fr 100px 100px auto;gap:8px;align-items:end;">
+            <div class="field"><label>Image:Tag (hub.docker.com)</label><input id="inpCustomImg" class="mono" value="nginx:alpine" /></div>
+            <div class="field"><label>Port Host</label><input id="inpCustomHport" type="number" class="mono" min="1" max="65535" value="8090" oninput="validateWiz2Ports()" /></div>
+            <div class="field"><label>Port Container</label><input id="inpCustomCport" type="number" class="mono" min="1" max="65535" value="80" /></div>
+            <a class="btn btn-sm" style="color:var(--blue);text-decoration:none;height:34px;" href="https://hub.docker.com/search?type=image" target="_blank" rel="noopener">🔍 Docker Hub</a>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <div class="field"><label>Volume (opsional)</label><input id="inpCustomVol" class="mono" placeholder="./data/app:/data" /></div>
+            <div class="field"><label>Env (KEY=VAL)</label><input id="inpCustomEnv" class="mono" value="TZ=Asia/Jakarta" /></div>
+          </div>
+        </div>
+        <div id="wiz2ModList" class="mod-list" style="max-height:260px;"></div>
+        <div id="wiz2PortWarn" style="font-size:12px;font-weight:700;"></div>
+        <div class="modal-foot" style="margin:6px -16px -16px;justify-content:space-between;">
+          <button class="btn" onclick="showModalView('wiz1')">← Ganti Tech Stack</button>
+          <button class="btn btn-primary" onclick="goWizStep3()">Lanjut: Cek Modul →</button>
+        </div>
+      </div>
+
+      <!-- 3. Wizard Step 3: Konfirmasi & Cek Modul -->
+      <div id="viewWiz3" class="modal-body hidden">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div style="font-size:14px;font-weight:700;">Apakah susunan modul Composer di bawah ini sudah benar?</div>
+          <div style="display:flex;gap:8px;">
+            <button id="btnToggleWizYaml" class="btn btn-sm" style="color:var(--blue);" onclick="toggleReviewYaml()">📄 Lihat / Edit YAML</button>
+            <button id="btnCopyConn" class="btn btn-sm" style="color:var(--green);" onclick="copyConnInfo()">📋 Copy Koneksi</button>
+          </div>
+        </div>
+        <div id="wiz3Summary" class="guide-box mono"></div>
+        <textarea id="inpWizYaml" class="mono hidden" style="min-height:270px;"></textarea>
+        <div id="wiz3PortWarn" style="font-size:12px;font-weight:700;"></div>
+        <div class="modal-foot" style="margin:6px -16px -16px;justify-content:space-between;">
+          <button class="btn" onclick="showModalView('wiz2')">← Kembali Ubah</button>
+          <div style="display:flex;gap:8px;">
+            <button class="btn" onclick="saveOnly(false)">💾 Simpan Saja</button>
+            <button class="btn btn-primary" onclick="startLiveBuild(false)">🚀 Create &amp; Build Sekarang</button>
           </div>
         </div>
       </div>
-      <div class="modal-foot">
-        <button class="btn" onclick="closeModal()">Batal</button>
-        <button class="btn" onclick="submitProject(false)">💾 Simpan Saja</button>
-        <button class="btn btn-primary" onclick="submitProject(true)">💾 Simpan &amp; ▶ Run Project</button>
+
+      <!-- 4. Step 4: Live Building Console -->
+      <div id="viewBuild" class="modal-body hidden">
+        <div id="buildStatusText" style="font-size:14px;font-weight:700;color:var(--amber);">⏳ Menyiapkan project &amp; menjalankan Docker Compose...</div>
+        <div class="progress-bar"><div id="buildProgressFill" class="progress-fill indet"></div></div>
+        <div id="buildLogBox" class="log-box mono" style="height:310px;"></div>
+        <div class="modal-foot" style="margin:6px -16px -16px;justify-content:space-between;">
+          <button id="btnBuildBack" class="btn hidden" onclick="showModalView(returnViewOnFail)">← Kembali Perbaiki</button>
+          <div style="display:flex;gap:8px;margin-left:auto;">
+            <button id="btnBuildOpen" class="btn hidden" style="color:var(--blue);" onclick="openBuiltInBrowser()">🌐 Buka di Browser</button>
+            <button id="btnBuildDone" class="btn btn-primary" disabled onclick="finishBuildModal()">✓ Selesai</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Mode Manual -->
+      <div id="viewManual" class="modal-body hidden">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div class="field" style="display:flex;align-items:center;gap:8px;">
+            <label style="margin:0;">Nama Project:</label>
+            <input id="inpManName" class="mono" style="width:220px;" value="my-project" />
+          </div>
+          <button id="btnManBackMode" class="btn btn-sm" onclick="showModalView('choose')">← Pilih Mode Wizard / Manual</button>
+        </div>
+        <div style="font-size:11.5px;font-weight:700;color:var(--blue);">DOCKER-COMPOSE.YML (Tulis atau paste konfigurasi bebas):</div>
+        <textarea id="inpManYaml" class="mono" style="min-height:290px;" oninput="validateManualPorts()"></textarea>
+        <div id="manPortWarn" style="font-size:12px;font-weight:700;"></div>
+        <div class="modal-foot" style="margin:6px -16px -16px;justify-content:space-between;">
+          <button class="btn" onclick="closeModal()">Batal</button>
+          <div style="display:flex;gap:8px;">
+            <button class="btn" onclick="saveOnly(true)">💾 Simpan Saja</button>
+            <button class="btn btn-primary" onclick="startLiveBuild(true)">🚀 Simpan &amp; Build Sekarang</button>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -488,26 +629,51 @@
   </div>
 
   <script>
-    const MODULES = [
-      { id: "php",        name: "PHP 8.3 (Apache+SQLite)", hint: "Built-in Apache + SQLite (tanpa Nginx)", port: 8080, checked: true },
-      { id: "sqliteweb",  name: "SQLite Web UI",           hint: "UI browser untuk database.sqlite",       port: 8083 },
-      { id: "nginx",      name: "Nginx (Web Server)",      hint: "Web server statis / reverse proxy",      port: 8088 },
-      { id: "nodejs",     name: "Node.js 22 (App)",        hint: "Built-in HTTP server + SQLite",          port: 3000 },
-      { id: "python",     name: "Python 3.12 (App)",       hint: "Built-in HTTP server + SQLite",          port: 8000 },
-      { id: "mysql",      name: "MySQL 8 (Database)",      hint: "Server database relasional",             port: 3306 },
-      { id: "mariadb",    name: "MariaDB 11 (Database)",   hint: "Database ringan (kompatibel MySQL)",     port: 3307 },
-      { id: "postgres",   name: "PostgreSQL 16 (DB)",      hint: "Database relasional modern",             port: 5432 },
-      { id: "redis",      name: "Redis 7 (Cache/Queue)",   hint: "In-memory cache & message broker",       port: 6379 },
-      { id: "wordpress",  name: "WordPress (Apache)",      hint: "Built-in Apache — butuh MariaDB/MySQL",  port: 8085 },
-      { id: "phpmyadmin", name: "phpMyAdmin (Opsional)",   hint: "Web UI opsional — butuh MySQL/MariaDB",  port: 8081 },
-      { id: "adminer",    name: "Adminer (Opsional)",      hint: "Web UI ringan untuk MySQL/Postgres",     port: 8082 },
-      { id: "n8n",        name: "n8n (Automation)",        hint: "Workflow automation (built-in UI)",      port: 5678 },
-      { id: "mailpit",    name: "Mailpit (Email Tester)",  hint: "SMTP & Web UI testing email lokal",      port: 8025 }
+    const MODULES_BY_ID = {
+      php:        { id: "php",        name: "PHP 8.3 (Apache+SQLite)", hint: "Web PHP + Apache + SQLite",              port: 8080, isDb: false },
+      nodejs:     { id: "nodejs",     name: "Node.js 22 (App)",        hint: "Runtime Node.js HTTP server",            port: 3000, isDb: false },
+      python:     { id: "python",     name: "Python 3.12 (App)",       hint: "HTTP server Python 3.12",                port: 8000, isDb: false },
+      wordpress:  { id: "wordpress",  name: "WordPress (Apache)",      hint: "CMS WordPress siap pakai",               port: 8085, isDb: false },
+      nginx:      { id: "nginx",      name: "Nginx (Web Server)",      hint: "Static HTML / reverse proxy",            port: 8088, isDb: false },
+      n8n:        { id: "n8n",        name: "n8n (Automation)",        hint: "Workflow automation self-hosted",        port: 5678, isDb: false },
+      mariadb:    { id: "mariadb",    name: "MariaDB 11 (Database)",   hint: "Database SQL ringan (kompatibel MySQL)", port: 3307, isDb: true },
+      mysql:      { id: "mysql",      name: "MySQL 8 (Database)",      hint: "Server database MySQL 8",                port: 3306, isDb: true },
+      postgres:   { id: "postgres",   name: "PostgreSQL 16 (DB)",      hint: "Database relasional modern",             port: 5432, isDb: true },
+      redis:      { id: "redis",      name: "Redis 7 (Cache/Queue)",   hint: "In-memory cache & queue",                port: 6379, isDb: true },
+      sqliteweb:  { id: "sqliteweb",  name: "SQLite Web UI",           hint: "Kelola database.sqlite di browser",      port: 8083, isDb: false },
+      adminer:    { id: "adminer",    name: "Adminer (DB Web UI)",     hint: "1 Web UI untuk MySQL/MariaDB/Postgres",  port: 8082, isDb: false },
+      phpmyadmin: { id: "phpmyadmin", name: "phpMyAdmin (MySQL UI)",   hint: "Web UI khusus MySQL / MariaDB",          port: 8081, isDb: false },
+      mailpit:    { id: "mailpit",    name: "Mailpit (Email Tester)",  hint: "Tangkap email testing SMTP lokal",       port: 8025, isDb: false }
+    };
+
+    const TECH_STACKS = [
+      { id: "php-sqlite", title: "🐘 PHP 8.3 + SQLite", sub: "Web PHP + Apache + SQLite Web UI. Cocok untuk mulai cepat tanpa server DB.", defName: "php-sqlite-app", core: ["php", "sqliteweb"], opt: ["mailpit", "redis"], needsSql: false, isCustom: false },
+      { id: "php-mysql",  title: "🐬 PHP 8.3 + MySQL + Adminer", sub: "Stack PHP klasik dengan MySQL 8 dan Adminer untuk kelola tabel SQL.", defName: "php-mysql-app", core: ["php", "mysql", "adminer"], opt: ["phpmyadmin", "redis", "mailpit"], needsSql: true, isCustom: false },
+      { id: "wordpress",  title: "📝 WordPress + MariaDB", sub: "CMS WordPress lengkap dengan database MariaDB yang otomatis terhubung.", defName: "wordpress-site", core: ["wordpress", "mariadb"], opt: ["phpmyadmin", "adminer", "mailpit"], needsSql: true, isCustom: false },
+      { id: "node-pg",    title: "🟢 Node.js 22 + Postgres + Redis", sub: "Backend API Node.js modern dengan PostgreSQL 16 & cache Redis 7.", defName: "node-api", core: ["nodejs", "postgres", "redis"], opt: ["adminer", "mailpit"], needsSql: true, isCustom: false },
+      { id: "python-pg",  title: "🐍 Python 3.12 + PostgreSQL", sub: "App/otomasi Python 3.12 dengan database PostgreSQL 16.", defName: "python-app", core: ["python", "postgres"], opt: ["redis", "adminer"], needsSql: true, isCustom: false },
+      { id: "n8n",        title: "⚡ n8n Automation", sub: "Platform otomasi workflow self-hosted siap jalan di browser.", defName: "n8n-automation", core: ["n8n"], opt: ["postgres", "redis"], needsSql: false, isCustom: false },
+      { id: "custom",     title: "🐳 Custom Image (Docker Hub)", sub: "Gunakan image bebas dari hub.docker.com + opsional DB/Redis.", defName: "custom-app", core: [], opt: ["mariadb", "postgres", "redis"], needsSql: false, isCustom: true }
     ];
 
     let usedPorts = {};
+    let allocatedPorts = {};
+    let selectedStack = TECH_STACKS[0];
     let isEditMode = false;
     let lockFolderName = false;
+    let showingReviewYaml = false;
+    let lastConnSnippet = "";
+    let buildInProgress = false;
+    let returnViewOnFail = "wiz3";
+    let primaryHttpPort = 0;
+
+    function copyConnInfo() {
+      if (!lastConnSnippet) return;
+      if (navigator.clipboard) navigator.clipboard.writeText(lastConnSnippet);
+      const btn = document.getElementById("btnCopyConn");
+      btn.textContent = "✓ Tersalin!";
+      setTimeout(() => { btn.textContent = "📋 Copy Koneksi"; }, 1800);
+    }
 
     function showTab(name, btn) {
       document.querySelectorAll("main section").forEach(s => s.classList.add("hidden"));
@@ -538,6 +704,11 @@
       document.getElementById("sbPath").textContent = h.containersDir;
       document.getElementById("projDirSpan").textContent = h.containersDir;
 
+      const sbChk = document.getElementById("chkSbAutostart");
+      const sysChk = document.getElementById("chkSysAutostart");
+      if (sbChk) { sbChk.checked = !!h.autostartEnabled; sbChk.disabled = !h.autostartSupported; }
+      if (sysChk) { sysChk.checked = !!h.autostartEnabled; sysChk.disabled = !h.autostartSupported; }
+
       // System Info tab
       const firstIp = (h.lanIps && h.lanIps.length > 0) ? h.lanIps[0] : window.location.hostname;
       document.getElementById("sysHost").textContent = h.hostname;
@@ -545,6 +716,10 @@
       document.getElementById("sysKernel").textContent = h.kernel + " (" + h.arch + ")";
       document.getElementById("sysDocker").textContent = (h.dockerVersion ? "Docker " + h.dockerVersion : "—") + (h.composeVersion ? " / Compose " + h.composeVersion : "");
       document.getElementById("sysPath").textContent = h.containersDir;
+      if (h.appVersion) {
+        document.getElementById("sbVersion").textContent = "v" + h.appVersion;
+        document.getElementById("sysVersion").textContent = "v" + h.appVersion;
+      }
       document.getElementById("sysUrls").textContent = (h.lanIps && h.lanIps.length ? h.lanIps.map(ip => `http://${ip}:${h.port}`).join("\n") : window.location.origin);
       document.getElementById("sysRemoteCmd").textContent =
         `# Jalankan di LiTer Android:\nexport DOCKER_HOST=ssh://user@${firstIp}\ndocker ps`;
@@ -614,6 +789,17 @@
       await refreshAll();
     }
 
+    async function toggleAutostart(enabled) {
+      const res = await fetch("/api/system/autostart", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: !!enabled })
+      });
+      const data = await res.json();
+      if (!data.ok && data.output) alert(data.output);
+      await refreshAll();
+    }
+
     function openInBrowser(port) {
       window.open(`http://${window.location.hostname}:${port}`, "_blank");
     }
@@ -645,244 +831,442 @@
       await refreshAll();
     }
 
-    function buildModuleChecklist() {
-      const list = document.getElementById("modList");
-      list.innerHTML = "";
-      for (const m of MODULES) {
-        const div = document.createElement("div");
-        div.className = "mod-item";
-        div.innerHTML = `
-          <label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer;flex:1;">
-            <input type="checkbox" id="chk_${m.id}" ${m.checked ? "checked" : ""} onchange="onModToggle('${m.id}')" style="margin-top:3px;" />
-            <div>
-              <div class="mod-name">${esc(m.name)}</div>
-              <div class="mod-hint">${esc(m.hint)}</div>
-            </div>
-          </label>
-          <input type="number" id="port_${m.id}" class="port-input mono" min="1" max="65535" value="${m.port}" ${m.checked ? "" : "disabled"} oninput="regenYaml()" />
-        `;
-        list.appendChild(div);
+    function computeSafeInitialPorts() {
+      allocatedPorts = {};
+      const taken = new Set(Object.keys(usedPorts).map(Number));
+      for (const m of Object.values(MODULES_BY_ID)) {
+        let p = m.port;
+        while (taken.has(p) && p < 65535) p++;
+        allocatedPorts[m.id] = p;
+        taken.add(p);
+      }
+      let cp = 8090;
+      while (taken.has(cp) && cp < 65535) cp++;
+      allocatedPorts.custom = cp;
+    }
+
+    function showModalView(view) {
+      const views = ["choose", "wiz1", "wiz2", "wiz3", "build", "manual"];
+      for (const v of views) {
+        const el = document.getElementById("view" + v.charAt(0).toUpperCase() + v.slice(1));
+        if (el) el.classList.toggle("hidden", v !== view);
+      }
+      const stepMap = { wiz1: 1, wiz2: 2, wiz3: 3, build: 4 };
+      const idx = stepMap[view] || 0;
+      document.getElementById("wizStepper").classList.toggle("hidden", idx === 0);
+      for (let i = 1; i <= 4; i++) {
+        const sEl = document.getElementById("st" + i);
+        sEl.className = "step-item" + (i < idx ? " done" : (i === idx ? " active" : ""));
       }
     }
 
-    function onModToggle(id) {
-      document.getElementById("port_" + id).disabled = !document.getElementById("chk_" + id).checked;
-      regenYaml();
+    function renderStackGrid() {
+      const grid = document.getElementById("stackGrid");
+      grid.innerHTML = "";
+      for (const st of TECH_STACKS) {
+        const div = document.createElement("div");
+        div.className = "stack-card" + (st.id === selectedStack.id ? " active" : "");
+        div.innerHTML = `<div class="stack-title">${esc(st.title)}</div><div class="stack-sub">${esc(st.sub)}</div>`;
+        div.onclick = () => selectStack(st);
+        div.ondblclick = () => { selectStack(st); goWizStep2(); };
+        grid.appendChild(div);
+      }
+    }
+
+    function selectStack(st) {
+      selectedStack = st;
+      if (!lockFolderName) document.getElementById("inpWizName").value = st.defName;
+      renderStackGrid();
+    }
+
+    function enterWizard() {
+      renderStackGrid();
+      if (!lockFolderName) document.getElementById("inpWizName").value = selectedStack.defName;
+      showModalView("wiz1");
+    }
+
+    function enterManual(isEdit, yamlText) {
+      document.getElementById("btnManBackMode").classList.toggle("hidden", !!isEdit);
+      document.getElementById("inpManName").readOnly = !!(isEdit || lockFolderName);
+      if (!isEdit && !yamlText) {
+        const p = allocatedPorts.nginx || 8088;
+        document.getElementById("inpManYaml").value = `services:\n  app:\n    image: nginx:alpine\n    restart: unless-stopped\n    ports:\n      - "${p}:80"\n    volumes:\n      - ./html:/usr/share/nginx/html\n    networks: [app-net]\n\nnetworks:\n  app-net:\n    driver: bridge\n`;
+      } else if (yamlText) {
+        document.getElementById("inpManYaml").value = yamlText;
+      }
+      validateManualPorts();
+      showModalView("manual");
     }
 
     async function openCreateModal() {
       isEditMode = false;
       lockFolderName = false;
-      document.getElementById("modalTitle").textContent = "Create Project (Pilih Multi-Modul Docker)";
-      document.getElementById("presetRow").classList.remove("hidden");
-      document.getElementById("inpName").readOnly = false;
-      document.getElementById("inpName").value = "my-project";
-      buildModuleChecklist();
-
+      selectedStack = TECH_STACKS[0];
+      document.getElementById("modalTitle").textContent = "Create Project — LiTer Docker Builder";
+      document.getElementById("inpWizName").readOnly = false;
+      document.getElementById("inpManName").value = "my-project";
       const res = await fetch("/api/ports");
       usedPorts = (await res.json()).used || {};
-      const taken = new Set(Object.keys(usedPorts).map(Number));
-      for (const m of MODULES) {
-        let p = m.port;
-        while (taken.has(p) && p < 65535) p++;
-        document.getElementById("port_" + m.id).value = p;
-        taken.add(p);
-      }
-      regenYaml();
+      computeSafeInitialPorts();
+      showModalView("choose");
       document.getElementById("modalBackdrop").classList.add("open");
     }
 
     async function openEditModal(name, hasCompose) {
       const resPorts = await fetch("/api/ports?exclude=" + encodeURIComponent(name));
       usedPorts = (await resPorts.json()).used || {};
+      computeSafeInitialPorts();
 
       const resProj = await fetch("/api/projects/" + encodeURIComponent(name));
       const proj = await resProj.json();
 
       lockFolderName = true;
       isEditMode = hasCompose && !!proj.yaml.trim();
-      buildModuleChecklist();
-      document.getElementById("inpName").value = name;
-      document.getElementById("inpName").readOnly = true;
+      document.getElementById("inpWizName").value = name;
+      document.getElementById("inpManName").value = name;
 
       if (isEditMode) {
         document.getElementById("modalTitle").textContent = "Edit Project — " + name;
-        document.getElementById("presetRow").classList.add("hidden");
-        for (const m of MODULES) {
-          document.getElementById("chk_" + m.id).checked = false;
-          document.getElementById("chk_" + m.id).disabled = true;
-          document.getElementById("port_" + m.id).disabled = true;
-        }
-        document.getElementById("inpYaml").value = proj.yaml;
-        document.getElementById("depHint").textContent = "";
-        validatePorts();
+        enterManual(true, proj.yaml);
       } else {
         document.getElementById("modalTitle").textContent = "Setup Empty Project — " + name;
-        document.getElementById("presetRow").classList.remove("hidden");
-        regenYaml();
+        showModalView("choose");
       }
       document.getElementById("modalBackdrop").classList.add("open");
     }
 
-    function closeModal() { document.getElementById("modalBackdrop").classList.remove("open"); }
-
-    function applyPreset(ids, suggestedName) {
-      const set = new Set(ids);
-      for (const m of MODULES) {
-        const on = set.has(m.id);
-        document.getElementById("chk_" + m.id).checked = on;
-        document.getElementById("port_" + m.id).disabled = !on;
-      }
-      if (!lockFolderName && suggestedName) document.getElementById("inpName").value = suggestedName;
-      regenYaml();
+    function closeModal() {
+      if (buildInProgress) return;
+      document.getElementById("modalBackdrop").classList.remove("open");
     }
 
-    function regenYaml() {
-      if (isEditMode) return;
-      const proj = (document.getElementById("inpName").value || "my-project").trim().toLowerCase().replace(/[^a-z0-9\-_]/g, "") || "my-project";
-      const dbName = (document.getElementById("inpDbName").value || "app_db").trim();
-      const dbPass = (document.getElementById("inpDbPass").value || "liter123").trim();
-      const selected = MODULES.filter(m => document.getElementById("chk_" + m.id).checked);
-      const ids = new Set(selected.map(m => m.id));
+    function sanitizeName(raw) {
+      return String(raw || "").trim().toLowerCase().replace(/[^a-z0-9\-_]/g, "");
+    }
 
-      const depEl = document.getElementById("depHint");
-      const hasSql = ids.has("mysql") || ids.has("mariadb");
-      const hasAnyDb = hasSql || ids.has("postgres");
-      const hasApp = ids.has("php") || ids.has("nodejs") || ids.has("python");
-      if (ids.has("wordpress") && !hasSql) {
-        depEl.style.color = "var(--amber)";
-        depEl.textContent = "💡 WordPress membutuhkan database — centang MariaDB 11 atau MySQL 8!";
-      } else if (ids.has("phpmyadmin") && !hasSql) {
-        depEl.style.color = "var(--amber)";
-        depEl.textContent = "💡 phpMyAdmin membutuhkan MySQL 8 atau MariaDB 11.";
-      } else if (ids.has("adminer") && !hasAnyDb) {
-        depEl.style.color = "var(--amber)";
-        depEl.textContent = "💡 Adminer adalah UI database — centang MySQL, MariaDB, atau PostgreSQL.";
-      } else if (ids.has("sqliteweb") && !hasApp) {
-        depEl.style.color = "var(--amber)";
-        depEl.textContent = "💡 SQLite berbasis file (.db) — pasangkan dengan PHP, Node.js, atau Python.";
-      } else if (selected.length > 0) {
-        depEl.style.color = "var(--green)";
-        depEl.textContent = `✓ Kombinasi siap dijalankan (${selected.length} service dalam 1 network app-net).`;
-      } else {
-        depEl.textContent = "";
-      }
+    function formatConflict(p, label, owner) {
+      const svc = label ? ` (${label})` : "";
+      if (owner === "Host OS") return `Port ${p}${svc} sedang dipakai proses Linux lain — ganti port!`;
+      return `Port ${p}${svc} sudah dipakai project '${owner}'`;
+    }
 
-      if (selected.length === 0) {
-        document.getElementById("inpYaml").value = "# Centang minimal 1 modul di kiri atau pilih Quick Preset.";
-        validatePorts();
-        return;
-      }
+    function goWizStep2() {
+      const proj = sanitizeName(document.getElementById("inpWizName").value);
+      if (!proj) { alert("Isi Nama Project terlebih dahulu."); return; }
+      document.getElementById("inpWizName").value = proj;
 
-      const linkedDb = ids.has("mysql") ? "mysql" : (ids.has("mariadb") ? "mariadb" : null);
-      let out = "services:\n";
-      for (const m of selected) {
-        const port = parseInt(document.getElementById("port_" + m.id).value, 10) || m.port;
-        const cname = `liter-${proj}-${m.id}`;
-        if (m.id === "php") {
-          out += `  php:\n    image: php:8.3-apache\n    container_name: ${cname}\n    restart: unless-stopped\n    ports:\n      - "${port}:80"\n    volumes:\n      - ./app:/var/www/html\n      - ./data:/var/www/data\n    networks: [app-net]\n\n`;
-        } else if (m.id === "sqliteweb") {
-          out += `  sqliteweb:\n    image: coleifer/sqlite-web:latest\n    container_name: ${cname}\n    restart: unless-stopped\n    environment:\n      SQLITE_DATABASE: "database.sqlite"\n    ports:\n      - "${port}:8080"\n    volumes:\n      - ./data:/data\n    networks: [app-net]\n\n`;
-        } else if (m.id === "nginx") {
-          out += `  nginx:\n    image: nginx:alpine\n    container_name: ${cname}\n    restart: unless-stopped\n    ports:\n      - "${port}:80"\n    volumes:\n      - ./html:/usr/share/nginx/html\n    networks: [app-net]\n\n`;
-        } else if (m.id === "nodejs") {
-          out += `  nodejs:\n    image: node:22-alpine\n    container_name: ${cname}\n    working_dir: /app\n    command: ["sh", "-c", "node -e \\"require('http').createServer((req,res)=>res.end('LiTer Node.js Ready!')).listen(3000)\\""]\n    restart: unless-stopped\n    ports:\n      - "${port}:3000"\n    volumes:\n      - ./app:/app\n      - ./data:/data\n    networks: [app-net]\n\n`;
-        } else if (m.id === "python") {
-          out += `  python:\n    image: python:3.12-alpine\n    container_name: ${cname}\n    working_dir: /app\n    command: ["python", "-m", "http.server", "8000"]\n    restart: unless-stopped\n    ports:\n      - "${port}:8000"\n    volumes:\n      - ./app:/app\n      - ./data:/data\n    networks: [app-net]\n\n`;
-        } else if (m.id === "mysql") {
-          out += `  mysql:\n    image: mysql:8\n    container_name: ${cname}\n    restart: unless-stopped\n    environment:\n      MYSQL_ROOT_PASSWORD: "${dbPass}"\n      MYSQL_DATABASE: "${dbName}"\n    ports:\n      - "${port}:3306"\n    volumes:\n      - ./data/mysql:/var/lib/mysql\n    networks: [app-net]\n\n`;
-        } else if (m.id === "mariadb") {
-          out += `  mariadb:\n    image: mariadb:11\n    container_name: ${cname}\n    restart: unless-stopped\n    environment:\n      MARIADB_ROOT_PASSWORD: "${dbPass}"\n      MARIADB_DATABASE: "${dbName}"\n    ports:\n      - "${port}:3306"\n    volumes:\n      - ./data/mariadb:/var/lib/mysql\n    networks: [app-net]\n\n`;
-        } else if (m.id === "postgres") {
-          out += `  postgres:\n    image: postgres:16-alpine\n    container_name: ${cname}\n    restart: unless-stopped\n    environment:\n      POSTGRES_USER: "postgres"\n      POSTGRES_PASSWORD: "${dbPass}"\n      POSTGRES_DB: "${dbName}"\n    ports:\n      - "${port}:5432"\n    volumes:\n      - ./data/postgres:/var/lib/postgresql/data\n    networks: [app-net]\n\n`;
-        } else if (m.id === "redis") {
-          out += `  redis:\n    image: redis:7-alpine\n    container_name: ${cname}\n    command: ["redis-server", "--appendonly", "yes"]\n    restart: unless-stopped\n    ports:\n      - "${port}:6379"\n    volumes:\n      - ./data/redis:/data\n    networks: [app-net]\n\n`;
-        } else if (m.id === "phpmyadmin") {
-          out += `  phpmyadmin:\n    image: phpmyadmin:latest\n    container_name: ${cname}\n    restart: unless-stopped\n` +
-            (linkedDb ? `    depends_on: [${linkedDb}]\n    environment:\n      PMA_HOST: "${linkedDb}"\n      PMA_ARBITRARY: "1"\n` : `    environment:\n      PMA_ARBITRARY: "1"\n`) +
-            `    ports:\n      - "${port}:80"\n    networks: [app-net]\n\n`;
-        } else if (m.id === "adminer") {
-          out += `  adminer:\n    image: adminer:latest\n    container_name: ${cname}\n    restart: unless-stopped\n    ports:\n      - "${port}:8080"\n    networks: [app-net]\n\n`;
-        } else if (m.id === "wordpress") {
-          out += `  wordpress:\n    image: wordpress:latest\n    container_name: ${cname}\n    restart: unless-stopped\n` +
-            (linkedDb ? `    depends_on: [${linkedDb}]\n    environment:\n      WORDPRESS_DB_HOST: "${linkedDb}:3306"\n      WORDPRESS_DB_USER: "root"\n      WORDPRESS_DB_PASSWORD: "${dbPass}"\n      WORDPRESS_DB_NAME: "${dbName}"\n` : "") +
-            `    ports:\n      - "${port}:80"\n    volumes:\n      - ./wp_html:/var/www/html\n    networks: [app-net]\n\n`;
-        } else if (m.id === "n8n") {
-          out += `  n8n:\n    image: n8nio/n8n:latest\n    container_name: ${cname}\n    restart: unless-stopped\n    ports:\n      - "${port}:5678"\n    volumes:\n      - ./data/n8n:/home/node/.n8n\n    networks: [app-net]\n\n`;
-        } else if (m.id === "mailpit") {
-          out += `  mailpit:\n    image: axllent/mailpit:latest\n    container_name: ${cname}\n    restart: unless-stopped\n    ports:\n      - "${port}:8025"\n      - "1025:1025"\n    networks: [app-net]\n\n`;
+      document.getElementById("wiz2Note").textContent =
+        `Template standar untuk [${selectedStack.title}] — modul utama sudah dipilih otomatis. Semua service terhubung di network app-net.`;
+      document.getElementById("wiz2DbBox").classList.toggle("hidden", !selectedStack.needsSql);
+      document.getElementById("wiz2CustomBox").classList.toggle("hidden", !selectedStack.isCustom);
+      if (selectedStack.isCustom) document.getElementById("inpCustomHport").value = allocatedPorts.custom || 8090;
+
+      const list = document.getElementById("wiz2ModList");
+      list.innerHTML = "";
+      const addGroup = (title, color, ids, defChecked) => {
+        if (!ids.length) return;
+        const hdr = document.createElement("div");
+        hdr.className = "mod-group-title";
+        hdr.style.color = color;
+        hdr.textContent = title;
+        list.appendChild(hdr);
+        for (const id of ids) {
+          const m = MODULES_BY_ID[id];
+          if (!m) continue;
+          const div = document.createElement("div");
+          div.className = "mod-item";
+          div.innerHTML = `
+            <label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer;flex:1;">
+              <input type="checkbox" class="wiz-mod-chk" data-id="${m.id}" ${defChecked ? "checked" : ""} style="margin-top:3px;" />
+              <div>
+                <div class="mod-name">${esc(m.name)}</div>
+                <div class="mod-hint">${esc(m.hint)}</div>
+              </div>
+            </label>
+            <input type="number" id="wport_${m.id}" class="port-input mono" min="1" max="65535" value="${allocatedPorts[m.id] || m.port}" ${defChecked ? "" : "disabled"} />
+          `;
+          const chk = div.querySelector("input[type=checkbox]");
+          const pInp = div.querySelector("input[type=number]");
+          chk.onchange = () => {
+            pInp.disabled = !chk.checked;
+            if (m.isDb && chk.checked) document.getElementById("wiz2DbBox").classList.remove("hidden");
+            validateWiz2Ports();
+          };
+          pInp.oninput = validateWiz2Ports;
+          list.appendChild(div);
         }
-      }
-      out += "networks:\n  app-net:\n    driver: bridge\n";
-      document.getElementById("inpYaml").value = out;
-      validatePorts();
+      };
+
+      addGroup("MODUL STANDAR (Direkomendasikan):", "var(--green)", selectedStack.core, true);
+      addGroup("MODUL TAMBAHAN OPSIONAL:", "var(--amber)", selectedStack.opt, false);
+      validateWiz2Ports();
+      showModalView("wiz2");
     }
 
-    function validatePorts() {
+    function getSelectedWizModules() {
+      return Array.from(document.querySelectorAll(".wiz-mod-chk:checked")).map(chk => {
+        const id = chk.dataset.id;
+        return { def: MODULES_BY_ID[id], port: parseInt(document.getElementById("wport_" + id).value, 10) || MODULES_BY_ID[id].port };
+      });
+    }
+
+    function validateWiz2Ports() {
       const conflicts = [];
-      if (isEditMode) {
-        const text = document.getElementById("inpYaml").value || "";
-        for (const m of text.matchAll(/["']?(\d+):\d+["']?/g)) {
-          const p = m[1];
-          if (usedPorts[p]) conflicts.push(`Port ${p} sudah dipakai project '${usedPorts[p]}'`);
-        }
-      } else {
-        const seen = {};
-        for (const m of MODULES) {
-          const chk = document.getElementById("chk_" + m.id);
-          const inp = document.getElementById("port_" + m.id);
-          inp.classList.remove("port-bad");
-          if (!chk.checked) continue;
-          const p = String(parseInt(inp.value, 10) || 0);
-          if (usedPorts[p]) {
-            conflicts.push(`Port ${p} (${m.id}) sudah dipakai '${usedPorts[p]}'`);
-            inp.classList.add("port-bad");
-          } else if (seen[p]) {
-            conflicts.push(`Port ${p} bentrok antara ${seen[p]} & ${m.id}`);
-            inp.classList.add("port-bad");
-          } else {
-            seen[p] = m.id;
-          }
-        }
+      const seen = {};
+      for (const chk of document.querySelectorAll(".wiz-mod-chk")) {
+        const id = chk.dataset.id;
+        const inp = document.getElementById("wport_" + id);
+        inp.classList.remove("port-bad");
+        if (!chk.checked) continue;
+        const p = String(parseInt(inp.value, 10) || 0);
+        if (usedPorts[p]) { conflicts.push(formatConflict(p, id, usedPorts[p])); inp.classList.add("port-bad"); }
+        else if (seen[p]) { conflicts.push(`Port ${p} bentrok antara ${seen[p]} & ${id}`); inp.classList.add("port-bad"); }
+        else seen[p] = id;
       }
-      const el = document.getElementById("portWarn");
-      if (conflicts.length > 0) {
-        el.style.color = "var(--red)";
-        el.textContent = "⚠ " + conflicts[0];
-      } else if (Object.keys(usedPorts).length > 0) {
-        el.style.color = "var(--green)";
-        el.textContent = `✓ Semua port aman (tidak bentrok dengan ${Object.keys(usedPorts).length} port lain).`;
-      } else {
-        el.textContent = "";
+      if (selectedStack.isCustom) {
+        const inpC = document.getElementById("inpCustomHport");
+        inpC.classList.remove("port-bad");
+        const cp = String(parseInt(inpC.value, 10) || 0);
+        if (usedPorts[cp]) { conflicts.push(formatConflict(cp, "custom", usedPorts[cp])); inpC.classList.add("port-bad"); }
+        else if (seen[cp]) { conflicts.push(`Port ${cp} bentrok antara ${seen[cp]} & custom`); inpC.classList.add("port-bad"); }
       }
+      const el = document.getElementById("wiz2PortWarn");
+      if (conflicts.length) { el.style.color = "var(--red)"; el.textContent = "⚠ " + conflicts[0]; }
+      else { el.style.color = "var(--green)"; el.textContent = "✓ Semua port aman (bebas bentrok dengan project lain & Host OS)."; }
       return conflicts;
     }
 
-    async function submitProject(runNow) {
-      const name = (document.getElementById("inpName").value || "").trim().toLowerCase().replace(/[^a-z0-9\-_]/g, "");
-      const yaml = document.getElementById("inpYaml").value;
-      if (!name || !yaml || yaml.trim().startsWith("#")) {
-        alert("Lengkapi nama project dan pilih minimal 1 modul.");
-        return;
+    function buildWizYaml(proj, dbName, dbPass, selected) {
+      const ids = new Set(selected.map(x => x.def.id));
+      const linkedDb = ids.has("mysql") ? "mysql" : (ids.has("mariadb") ? "mariadb" : null);
+      let out = `# Docker Compose otomatis untuk project: ${proj}\nservices:\n`;
+      for (const item of selected) {
+        const m = item.def, port = item.port, cname = `liter-${proj}-${m.id}`;
+        if (m.id === "php") out += `  php:\n    image: php:8.3-apache\n    container_name: ${cname}\n    restart: unless-stopped\n    ports: ["${port}:80"]\n    volumes: ["./app:/var/www/html", "./data:/var/www/data"]\n    networks: [app-net]\n\n`;
+        else if (m.id === "sqliteweb") out += `  sqliteweb:\n    image: coleifer/sqlite-web:latest\n    container_name: ${cname}\n    restart: unless-stopped\n    environment: { SQLITE_DATABASE: "database.sqlite" }\n    ports: ["${port}:8080"]\n    volumes: ["./data:/data"]\n    networks: [app-net]\n\n`;
+        else if (m.id === "nginx") out += `  nginx:\n    image: nginx:alpine\n    container_name: ${cname}\n    restart: unless-stopped\n    ports: ["${port}:80"]\n    volumes: ["./html:/usr/share/nginx/html"]\n    networks: [app-net]\n\n`;
+        else if (m.id === "nodejs") out += `  nodejs:\n    image: node:22-alpine\n    container_name: ${cname}\n    working_dir: /app\n    command: ["sh", "-c", "node -e \\"require('http').createServer((req,res)=>res.end('LiTer Node.js Ready!')).listen(3000)\\""]\n    restart: unless-stopped\n    ports: ["${port}:3000"]\n    volumes: ["./app:/app", "./data:/data"]\n    networks: [app-net]\n\n`;
+        else if (m.id === "python") out += `  python:\n    image: python:3.12-alpine\n    container_name: ${cname}\n    working_dir: /app\n    command: ["python", "-m", "http.server", "8000"]\n    restart: unless-stopped\n    ports: ["${port}:8000"]\n    volumes: ["./app:/app", "./data:/data"]\n    networks: [app-net]\n\n`;
+        else if (m.id === "mysql") out += `  mysql:\n    image: mysql:8\n    container_name: ${cname}\n    restart: unless-stopped\n    environment:\n      MYSQL_ROOT_PASSWORD: "${dbPass}"\n      MYSQL_DATABASE: "${dbName}"\n    ports: ["${port}:3306"]\n    volumes: ["./data/mysql:/var/lib/mysql"]\n    networks: [app-net]\n\n`;
+        else if (m.id === "mariadb") out += `  mariadb:\n    image: mariadb:11\n    container_name: ${cname}\n    restart: unless-stopped\n    environment:\n      MARIADB_ROOT_PASSWORD: "${dbPass}"\n      MARIADB_DATABASE: "${dbName}"\n    ports: ["${port}:3306"]\n    volumes: ["./data/mariadb:/var/lib/mysql"]\n    networks: [app-net]\n\n`;
+        else if (m.id === "postgres") out += `  postgres:\n    image: postgres:16-alpine\n    container_name: ${cname}\n    restart: unless-stopped\n    environment:\n      POSTGRES_USER: "postgres"\n      POSTGRES_PASSWORD: "${dbPass}"\n      POSTGRES_DB: "${dbName}"\n    ports: ["${port}:5432"]\n    volumes: ["./data/postgres:/var/lib/postgresql/data"]\n    networks: [app-net]\n\n`;
+        else if (m.id === "redis") out += `  redis:\n    image: redis:7-alpine\n    container_name: ${cname}\n    command: ["redis-server", "--appendonly", "yes"]\n    restart: unless-stopped\n    ports: ["${port}:6379"]\n    volumes: ["./data/redis:/data"]\n    networks: [app-net]\n\n`;
+        else if (m.id === "phpmyadmin") out += `  phpmyadmin:\n    image: phpmyadmin:latest\n    container_name: ${cname}\n    restart: unless-stopped\n` + (linkedDb ? `    depends_on: [${linkedDb}]\n    environment: { PMA_HOST: "${linkedDb}", PMA_ARBITRARY: "1" }\n` : `    environment: { PMA_ARBITRARY: "1" }\n`) + `    ports: ["${port}:80"]\n    networks: [app-net]\n\n`;
+        else if (m.id === "adminer") out += `  adminer:\n    image: adminer:latest\n    container_name: ${cname}\n    restart: unless-stopped\n    ports: ["${port}:8080"]\n    networks: [app-net]\n\n`;
+        else if (m.id === "wordpress") out += `  wordpress:\n    image: wordpress:latest\n    container_name: ${cname}\n    restart: unless-stopped\n` + (linkedDb ? `    depends_on: [${linkedDb}]\n    environment:\n      WORDPRESS_DB_HOST: "${linkedDb}:3306"\n      WORDPRESS_DB_USER: "root"\n      WORDPRESS_DB_PASSWORD: "${dbPass}"\n      WORDPRESS_DB_NAME: "${dbName}"\n` : "") + `    ports: ["${port}:80"]\n    volumes: ["./wp_html:/var/www/html"]\n    networks: [app-net]\n\n`;
+        else if (m.id === "n8n") out += `  n8n:\n    image: n8nio/n8n:latest\n    container_name: ${cname}\n    restart: unless-stopped\n    ports: ["${port}:5678"]\n    volumes: ["./data/n8n:/home/node/.n8n"]\n    networks: [app-net]\n\n`;
+        else if (m.id === "mailpit") out += `  mailpit:\n    image: axllent/mailpit:latest\n    container_name: ${cname}\n    restart: unless-stopped\n    ports: ["${port}:8025", "1025:1025"]\n    networks: [app-net]\n\n`;
       }
-      const conflicts = validatePorts();
-      if (conflicts.length > 0 && !confirm("Terdeteksi bentrok port:\n" + conflicts.join("\n") + "\n\nTetap simpan?")) {
-        return;
+      if (selectedStack.isCustom && document.getElementById("inpCustomImg").value.trim()) {
+        const img = document.getElementById("inpCustomImg").value.trim();
+        const hp = parseInt(document.getElementById("inpCustomHport").value, 10) || 8090;
+        const cp = parseInt(document.getElementById("inpCustomCport").value, 10) || 80;
+        const vol = document.getElementById("inpCustomVol").value.trim();
+        const envRaw = document.getElementById("inpCustomEnv").value.trim();
+        out += `  custom_app:\n    image: ${img}\n    container_name: liter-${proj}-custom\n    restart: unless-stopped\n    ports: ["${hp}:${cp}"]\n`;
+        const envLines = envRaw.split(/[,;]/).map(s => s.trim()).filter(s => s.includes("="));
+        if (envLines.length) {
+          out += "    environment:\n";
+          for (const kv of envLines) { const i = kv.indexOf("="); out += `      ${kv.slice(0, i).trim()}: "${kv.slice(i + 1).trim()}"\n`; }
+        }
+        if (vol) out += `    volumes: ["${vol}"]\n`;
+        out += "    networks: [app-net]\n\n";
       }
-      const helpers = isEditMode ? {} : {
-        nginx: document.getElementById("chk_nginx").checked,
-        php: document.getElementById("chk_php").checked,
-        sqlite: document.getElementById("chk_sqliteweb").checked,
-        appDir: document.getElementById("chk_nodejs").checked || document.getElementById("chk_python").checked
-      };
-      closeModal();
+      out += "networks:\n  app-net:\n    driver: bridge\n";
+      return out;
+    }
+
+    function goWizStep3() {
+      const selected = getSelectedWizModules();
+      const customImg = selectedStack.isCustom ? document.getElementById("inpCustomImg").value.trim() : "";
+      if (!selected.length && !customImg) { alert("Pilih minimal 1 modul atau isi Custom Image."); return; }
+
+      const proj = sanitizeName(document.getElementById("inpWizName").value);
+      const dbName = (document.getElementById("inpWizDbName").value || "app_db").trim();
+      const dbPass = (document.getElementById("inpWizDbPass").value || "liter123").trim();
+      document.getElementById("inpWizYaml").value = buildWizYaml(proj, dbName, dbPass, selected);
+
+      const host = window.location.hostname;
+      const ids = new Set(selected.map(x => x.def.id));
+      primaryHttpPort = 0;
+      const lines = [
+        `PROJECT : ${proj}`,
+        `FOLDER  : containers/${proj}/docker-compose.yml`,
+        `NETWORK : app-net (semua modul saling terhubung)`,
+        "================================================================",
+        "",
+        "1. MODUL & PORT YANG AKAN DIBUAT:"
+      ];
+      const conn = [];
+      for (const item of selected) {
+        if (!primaryHttpPort && !item.def.isDb) primaryHttpPort = item.port;
+        const akses = item.def.isDb ? `${host}:${item.port} (port DB/cache)` : `http://${host}:${item.port}`;
+        lines.push(`   ✓ ${item.def.name.padEnd(28)} -> ${akses}`);
+        if (!item.def.isDb) conn.push(`${item.def.id.toUpperCase()}_URL=http://${host}:${item.port}`);
+      }
+      if (customImg) {
+        const chp = parseInt(document.getElementById("inpCustomHport").value, 10) || 8090;
+        if (!primaryHttpPort) primaryHttpPort = chp;
+        lines.push(`   ✓ Custom (${customImg}) -> http://${host}:${chp}`);
+        conn.push(`CUSTOM_URL=http://${host}:${chp}`);
+      }
+      lines.push("", "2. LOKASI FILE CODINGAN & DATA:");
+      if (ids.has("php") || ids.has("nodejs") || ids.has("python")) lines.push(`   • File App  : containers/${proj}/app/`);
+      if (ids.has("nginx")) lines.push(`   • File HTML : containers/${proj}/html/`);
+      if (ids.has("wordpress")) lines.push(`   • File WP   : containers/${proj}/wp_html/`);
+      lines.push(`   • Data Aman : containers/${proj}/data/ (tetap aman walau Stop)`);
+
+      lines.push("", "3. CARA KONEKSI ANTAR-MODUL (JANGAN PAKAI localhost DARI DALAM APP!):");
+      if (ids.has("mysql") || ids.has("mariadb")) {
+        const h = ids.has("mysql") ? "mysql" : "mariadb";
+        lines.push(`   • DB_HOST=${h}   DB_PORT=3306   DB_NAME=${dbName}   DB_USER=root   DB_PASS=${dbPass}`);
+        conn.push(`DB_HOST=${h}`, "DB_PORT=3306", `DB_NAME=${dbName}`, "DB_USER=root", `DB_PASS=${dbPass}`);
+      }
+      if (ids.has("postgres")) {
+        lines.push(`   • PG_HOST=postgres   PG_PORT=5432   PG_DB=${dbName}   PG_USER=postgres   PG_PASS=${dbPass}`);
+        conn.push("PG_HOST=postgres", "PG_PORT=5432", `PG_DB=${dbName}`, "PG_USER=postgres", `PG_PASS=${dbPass}`);
+      }
+      if (ids.has("redis")) { lines.push("   • REDIS_HOST=redis   REDIS_PORT=6379"); conn.push("REDIS_HOST=redis", "REDIS_PORT=6379"); }
+      if (ids.has("php") && !ids.has("mysql") && !ids.has("mariadb") && !ids.has("postgres")) {
+        lines.push("   • SQLite path di container: /var/www/data/database.sqlite");
+        conn.push("SQLITE_PATH=/var/www/data/database.sqlite");
+      }
+
+      lastConnSnippet = conn.join("\n");
+      document.getElementById("wiz3Summary").textContent = lines.join("\n");
+      const conflicts = validateWiz2Ports();
+      const w3 = document.getElementById("wiz3PortWarn");
+      w3.style.color = conflicts.length ? "var(--red)" : "var(--green)";
+      w3.textContent = conflicts.length ? ("⚠ " + conflicts[0]) : "✓ Modul & port sudah dicek siap untuk di-build!";
+
+      showingReviewYaml = false;
+      document.getElementById("wiz3Summary").classList.remove("hidden");
+      document.getElementById("inpWizYaml").classList.add("hidden");
+      document.getElementById("btnToggleWizYaml").textContent = "📄 Lihat / Edit YAML";
+      showModalView("wiz3");
+    }
+
+    function toggleReviewYaml() {
+      showingReviewYaml = !showingReviewYaml;
+      document.getElementById("wiz3Summary").classList.toggle("hidden", showingReviewYaml);
+      document.getElementById("inpWizYaml").classList.toggle("hidden", !showingReviewYaml);
+      document.getElementById("btnToggleWizYaml").textContent = showingReviewYaml ? "🧭 Kembali ke Ringkasan" : "📄 Lihat / Edit YAML";
+    }
+
+    function validateManualPorts() {
+      const text = document.getElementById("inpManYaml").value || "";
+      const conflicts = [];
+      for (const m of text.matchAll(/["']?(\d+):\d+["']?/g)) {
+        if (usedPorts[m[1]]) conflicts.push(formatConflict(m[1], "", usedPorts[m[1]]));
+      }
+      const el = document.getElementById("manPortWarn");
+      el.style.color = conflicts.length ? "var(--red)" : "var(--green)";
+      el.textContent = conflicts.length ? ("⚠ " + conflicts[0]) : "✓ Port terdeteksi aman dari bentrok project lain & Host OS.";
+      return conflicts;
+    }
+
+    function collectPayload(isManual) {
+      const name = sanitizeName(document.getElementById(isManual ? "inpManName" : "inpWizName").value);
+      const yaml = document.getElementById(isManual ? "inpManYaml" : "inpWizYaml").value || "";
+      const helpers = isManual ? {} : (() => {
+        const ids = new Set(getSelectedWizModules().map(x => x.def.id));
+        return { nginx: ids.has("nginx"), php: ids.has("php"), sqlite: ids.has("sqliteweb"), appDir: ids.has("nodejs") || ids.has("python") };
+      })();
+      return { name, yaml, helpers };
+    }
+
+    async function saveOnly(isManual) {
+      const { name, yaml, helpers } = collectPayload(isManual);
+      if (!name || !/^\s*services\s*:/m.test(yaml)) { alert("Nama project dan konfigurasi services: tidak boleh kosong."); return; }
+      const conflicts = isManual ? validateManualPorts() : validateWiz2Ports();
+      if (conflicts.length && !confirm("Terdeteksi bentrok port:\n" + conflicts.join("\n") + "\n\nTetap simpan?")) return;
+
       const res = await fetch("/api/projects", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, yaml, run: runNow, helpers })
+        body: JSON.stringify({ name, yaml, run: false, helpers })
       });
       const data = await res.json();
-      if (!data.ok && (data.error || data.output)) alert(data.error || data.output);
+      if (!data.ok && (data.error || data.output)) { alert(data.error || data.output); return; }
+      document.getElementById("modalBackdrop").classList.remove("open");
+      await refreshAll();
+    }
+
+    async function startLiveBuild(isManual) {
+      const { name, yaml, helpers } = collectPayload(isManual);
+      if (!name || !/^\s*services\s*:/m.test(yaml)) { alert("Nama project dan konfigurasi services: tidak boleh kosong."); return; }
+      const conflicts = isManual ? validateManualPorts() : validateWiz2Ports();
+      if (conflicts.length && !confirm("Terdeteksi bentrok port:\n" + conflicts.join("\n") + "\n\nTetap lanjut build?")) return;
+
+      if (isManual) {
+        const pm = yaml.match(/["']?(\d+):\d+["']?/);
+        primaryHttpPort = pm ? parseInt(pm[1], 10) : 0;
+      }
+
+      returnViewOnFail = isManual ? "manual" : "wiz3";
+      buildInProgress = true;
+      const stEl = document.getElementById("buildStatusText");
+      const fill = document.getElementById("buildProgressFill");
+      const logEl = document.getElementById("buildLogBox");
+      stEl.style.color = "var(--amber)";
+      stEl.textContent = `⏳ Membuat folder & building container '${name}' (pull image / docker compose up)...`;
+      fill.className = "progress-fill indet";
+      fill.style.width = "35%";
+      logEl.textContent = "";
+      document.getElementById("btnBuildBack").classList.add("hidden");
+      document.getElementById("btnBuildOpen").classList.add("hidden");
+      document.getElementById("btnBuildDone").disabled = true;
+      showModalView("build");
+
+      const res = await fetch("/api/projects/build", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, yaml, helpers })
+      });
+      const startData = await res.json();
+      if (!startData.ok) {
+        buildInProgress = false;
+        stEl.style.color = "var(--red)";
+        stEl.textContent = "⚠ Gagal memulai build: " + (startData.error || "Unknown error");
+        document.getElementById("btnBuildBack").classList.remove("hidden");
+        document.getElementById("btnBuildDone").disabled = false;
+        return;
+      }
+
+      const poll = async () => {
+        const jr = await fetch("/api/jobs/" + startData.jobId);
+        const jd = await jr.json();
+        logEl.textContent = (jd.logs || []).join("\n");
+        logEl.scrollTop = logEl.scrollHeight;
+        if (!jd.done) { setTimeout(poll, 700); return; }
+
+        buildInProgress = false;
+        fill.className = "progress-fill";
+        fill.style.width = jd.ok ? "100%" : "0%";
+        document.getElementById("btnBuildDone").disabled = false;
+        if (jd.ok) {
+          stEl.style.color = "var(--green)";
+          stEl.textContent = `✓ Project '${name}' berhasil di-build & sedang berjalan!`;
+          if (primaryHttpPort > 0) document.getElementById("btnBuildOpen").classList.remove("hidden");
+          document.getElementById("btnBuildDone").textContent = "✓ Selesai";
+        } else {
+          stEl.style.color = "var(--red)";
+          stEl.textContent = `⚠ Build gagal (exit=${jd.rc}) — cek log di bawah atau kembali perbaiki.`;
+          document.getElementById("btnBuildBack").classList.remove("hidden");
+          document.getElementById("btnBuildDone").textContent = "Tutup";
+        }
+        await refreshAll();
+      };
+      setTimeout(poll, 500);
+    }
+
+    function openBuiltInBrowser() {
+      if (primaryHttpPort > 0) openInBrowser(primaryHttpPort);
+    }
+
+    async function finishBuildModal() {
+      if (buildInProgress) return;
+      document.getElementById("modalBackdrop").classList.remove("open");
       await refreshAll();
     }
 
@@ -890,7 +1274,43 @@
       return String(s || "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
     }
 
+    let latestUpdateInfo = null;
+    async function checkLinuxUpdate(verbose) {
+      try {
+        const res = await fetch("/api/system/update-check");
+        const data = await res.json();
+        latestUpdateInfo = data;
+        const btn = document.getElementById("btnUpdateBadge");
+        if (data.ok && data.updateAvailable) {
+          btn.textContent = "⬆ " + data.latestTag;
+          btn.classList.remove("hidden");
+          if (verbose) {
+            if (confirm(`Versi baru ${data.latestTag} tersedia (saat ini v${data.currentVersion}).\nJalankan update otomatis sekarang?`)) {
+              await triggerLinuxUpdate();
+            }
+          }
+        } else {
+          btn.classList.add("hidden");
+          if (verbose) alert(data.ok ? `Sudah memakai versi terbaru (v${data.currentVersion}).` : `Gagal cek update: ${data.error}`);
+        }
+      } catch (e) {
+        if (verbose) alert("Gagal cek update: " + e);
+      }
+    }
+
+    async function triggerLinuxUpdate() {
+      if (latestUpdateInfo && !latestUpdateInfo.canSelfUpdate && latestUpdateInfo.downloadUrl) {
+        alert(`Download paket terbaru ${latestUpdateInfo.latestTag} lalu install via apt:\nwget -O /tmp/liter.deb "${latestUpdateInfo.downloadUrl}" && sudo apt install -y /tmp/liter.deb`);
+        return;
+      }
+      const res = await fetch("/api/system/update", { method: "POST" });
+      const data = await res.json();
+      alert(data.output || (data.ok ? "Update selesai! Restart service liter-homelab." : "Update gagal."));
+      await refreshAll();
+    }
+
     refreshAll();
+    setTimeout(() => checkLinuxUpdate(false), 1500);
     setInterval(refreshAll, 8000);
   </script>
 </body>

@@ -7,24 +7,81 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Net;
+using System.Net.NetworkInformation;
+using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
+[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyFileVersion("1.0.1.0")]
+
 namespace LiTerWindows
 {
     internal static class Program
     {
+        internal const string AppVersion = "1.0.1";
         internal const string DistroName = "LiTer";
         internal const string TaskName = "LiTer-Docker-Autostart";
         internal const string FallbackAlpineUrl =
             "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/alpine-minirootfs-3.21.3-x86_64.tar.gz";
 
         internal static readonly string AppDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
-        internal static readonly string WslDir = Path.Combine(AppDir, "wsl");
-        internal static readonly string ContainersDir = Path.Combine(AppDir, "containers");
-        internal static readonly string CacheDir = Path.Combine(AppDir, "cache");
+        internal static readonly bool IsPortable = DetectPortableMode();
+        internal static readonly string DataDir = ResolveDataDir();
+        internal static readonly string WslDir = Path.Combine(DataDir, "wsl");
+        internal static readonly string ContainersDir = Path.Combine(DataDir, "containers");
+        internal static readonly string CacheDir = Path.Combine(DataDir, "cache");
+        internal static string ModeLabel { get { return IsPortable ? "Portable" : "Installed (Setup)"; } }
+
+        private static bool DetectPortableMode()
+        {
+            try
+            {
+                string exeName = Path.GetFileName(Application.ExecutablePath) ?? "";
+                if (exeName.IndexOf("portable", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+                string cfg = Path.Combine(AppDir, "liter-config.ini");
+                if (File.Exists(cfg))
+                {
+                    foreach (string raw in File.ReadAllLines(cfg))
+                    {
+                        string line = raw.Trim();
+                        if (line.StartsWith("DataDir=", StringComparison.OrdinalIgnoreCase))
+                        {
+                            string val = line.Substring("DataDir=".Length).Trim();
+                            if (!string.IsNullOrWhiteSpace(val)) return false;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return true;
+        }
+
+        private static string ResolveDataDir()
+        {
+            if (IsPortable) return AppDir;
+            try
+            {
+                string cfg = Path.Combine(AppDir, "liter-config.ini");
+                if (File.Exists(cfg))
+                {
+                    foreach (string raw in File.ReadAllLines(cfg))
+                    {
+                        string line = raw.Trim();
+                        if (line.StartsWith("DataDir=", StringComparison.OrdinalIgnoreCase))
+                        {
+                            string val = Environment.ExpandEnvironmentVariables(line.Substring("DataDir=".Length).Trim()).TrimEnd('\\');
+                            if (!string.IsNullOrWhiteSpace(val)) return val;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return AppDir;
+        }
 
         internal static string ToWslPath(string winPath)
         {
@@ -69,13 +126,18 @@ namespace LiTerWindows
                         if (mode == "off" || mode == "disable") return LiTerEngine.SetAutostart(false, null);
                         return 1;
                     case "uninstall":
-                        return LiTerEngine.UninstallDistro(null);
+                        return LiTerEngine.UninstallDistro(msg => Console.WriteLine(msg));
+                    case "install":
+                        bool forceInstall = args.Length > 1 && args[1].Trim().Equals("--force", StringComparison.OrdinalIgnoreCase);
+                        LiTerEngine.InstallDistro(forceInstall, msg => Console.WriteLine(msg));
+                        return 0;
                     default:
                         return 0;
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                Console.Error.WriteLine(ex.Message);
                 return 1;
             }
         }
@@ -110,9 +172,12 @@ namespace LiTerWindows
         private ModernButton btnRefresh;
 
         // Settings controls
-        private ModernButton btnAutostart;
+        private CheckBox chkSidebarAutostart;
+        private CheckBox chkSettingsAutostart;
         private ModernButton btnEditWslConfig;
         private ModernButton btnPrune;
+        private ModernButton btnCheckUpdate;
+        private ModernButton btnUpdateSidebar;
         private ModernButton btnInstall;
         private ModernButton btnUninstall;
 
@@ -130,13 +195,18 @@ namespace LiTerWindows
         private TextBox txtLogFull;
 
         private bool busy;
+        private bool isRefreshing;
+        private bool suppressAutostartEvent;
         private bool isInstalled;
         private bool isAutostartOn;
+        private Timer liveStatusTimer;
+        private string lastGridSignature = "";
         private List<StackInfo> currentStacks = new List<StackInfo>();
+        private UpdateInfo latestUpdate;
 
         public DashboardForm()
         {
-            Text = "LiTer — Linux Terminal & Docker Homelab";
+            Text = "LiTer v" + Program.AppVersion + " — Linux Terminal & Docker Homelab (" + Program.ModeLabel + ")";
             Size = new Size(1160, 760);
             MinimumSize = new Size(1040, 680);
             StartPosition = FormStartPosition.CenterScreen;
@@ -147,16 +217,24 @@ namespace LiTerWindows
 
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
-            Directory.CreateDirectory(Program.WslDir);
             Directory.CreateDirectory(Program.ContainersDir);
 
             BuildUi();
+            liveStatusTimer = new Timer { Interval = 4000 };
+            liveStatusTimer.Tick += async (s, e) =>
+            {
+                if (busy || isRefreshing || !Visible || WindowState == FormWindowState.Minimized) return;
+                await RefreshStatusAsync(true);
+            };
             HandleCreated += (s, e) => NativeUi.ApplyDarkTitleBar(Handle);
             Shown += async (s, e) =>
             {
                 NativeUi.ApplyDarkTitleBar(Handle);
-                await RefreshStatusAsync();
+                await RefreshStatusAsync(false);
+                liveStatusTimer.Start();
+                await OnCheckUpdateAsync(true);
             };
+            FormClosed += (s, e) => { if (liveStatusTimer != null) liveStatusTimer.Stop(); };
         }
 
         private void BuildUi()
@@ -187,7 +265,8 @@ namespace LiTerWindows
 
             var lblTag = new Label
             {
-                Text = "Alpine WSL2 • Docker Host",
+                Text = "v" + Program.AppVersion + " • " + Program.ModeLabel,
+                UseMnemonic = false,
                 Font = new Font("Segoe UI", 8.2f),
                 ForeColor = Theme.TextMuted,
                 AutoSize = true,
@@ -203,11 +282,17 @@ namespace LiTerWindows
             navSettings = MakeNavBtn("⚙   Settings & WSL2", 178, false);
             navSettings.Click += (s, e) => ShowPage("settings");
 
+            btnUpdateSidebar = MakeModernBtn("⬆  Update Tersedia", Color.FromArgb(24, 62, 36), Color.FromArgb(34, 86, 52), Theme.AccentGreen, 220, 32);
+            btnUpdateSidebar.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
+            btnUpdateSidebar.Location = new Point(14, 228);
+            btnUpdateSidebar.Visible = false;
+            btnUpdateSidebar.Click += async (s, e) => await OnCheckUpdateAsync(false);
+
             // Sidebar bottom quick-engine card
             var engineCard = new RoundedPanel
             {
                 Dock = DockStyle.Bottom,
-                Height = 166,
+                Height = 194,
                 FillColor = Theme.BgCard,
                 BorderColor = Theme.BorderSubtle,
                 Padding = new Padding(12, 10, 12, 10)
@@ -216,6 +301,7 @@ namespace LiTerWindows
             lblSidebarStatus = new Label
             {
                 Text = "● Checking engine...",
+                UseMnemonic = false,
                 ForeColor = Theme.TextMuted,
                 Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
                 Location = new Point(12, 10),
@@ -237,8 +323,24 @@ namespace LiTerWindows
             btnStopVm.Location = new Point(12, 120);
             btnStopVm.Click += async (s, e) => await OnStopVmAsync();
 
-            engineCard.Controls.AddRange(new Control[] { lblSidebarStatus, btnStartAll, btnOpenTerminal, btnStopVm });
-            sidebar.Controls.AddRange(new Control[] { lblBrand, lblTag, navDashboard, navConsole, navSettings, engineCard });
+            chkSidebarAutostart = new CheckBox
+            {
+                Text = "Autostart saat Windows nyala",
+                UseMnemonic = false,
+                ForeColor = Theme.TextMuted,
+                BackColor = Theme.BgCard,
+                Font = new Font("Segoe UI", 8.1f, FontStyle.Bold),
+                Location = new Point(14, 161),
+                Size = new Size(194, 24),
+                Cursor = Cursors.Hand
+            };
+            chkSidebarAutostart.CheckedChanged += async (s, e) =>
+            {
+                if (!suppressAutostartEvent) await OnSetAutostartAsync(chkSidebarAutostart.Checked);
+            };
+
+            engineCard.Controls.AddRange(new Control[] { lblSidebarStatus, btnStartAll, btnOpenTerminal, btnStopVm, chkSidebarAutostart });
+            sidebar.Controls.AddRange(new Control[] { lblBrand, lblTag, navDashboard, navConsole, navSettings, btnUpdateSidebar, engineCard });
 
             // 2. Right Main Content Container
             var contentHost = new Panel
@@ -500,7 +602,7 @@ namespace LiTerWindows
             var cardWs = new RoundedPanel
             {
                 Dock = DockStyle.Top,
-                Height = 148,
+                Height = 208,
                 FillColor = Theme.BgCard,
                 BorderColor = Theme.BorderSubtle,
                 TopAccentColor = Theme.AccentBlue,
@@ -510,6 +612,7 @@ namespace LiTerWindows
             var lblWsTitle = new Label
             {
                 Text = "Workspace & Resource Configuration",
+                UseMnemonic = false,
                 Font = new Font("Segoe UI", 11f, FontStyle.Bold),
                 ForeColor = Theme.TextPrimary,
                 AutoSize = true,
@@ -518,35 +621,52 @@ namespace LiTerWindows
 
             lblDataPath = new Label
             {
-                Text = "Containers : " + Program.ContainersDir + "\nWSL2 Disk  : " + Program.WslDir + "\\ext4.vhdx",
+                Text = "Versi      : v" + Program.AppVersion + " (" + Program.ModeLabel + ")\nApp Dir    : " + Program.AppDir + "\nContainers : " + Program.ContainersDir + "\nWSL2 Disk  : " + Program.WslDir + "\\ext4.vhdx",
+                UseMnemonic = false,
                 ForeColor = Theme.TextMuted,
                 Font = new Font("Consolas", 8.8f),
                 AutoSize = true,
                 Location = new Point(18, 46)
             };
 
+            chkSettingsAutostart = new CheckBox
+            {
+                Text = "Jalankan layanan LiTer & Docker Engine otomatis saat Windows dimulai (Autostart)",
+                UseMnemonic = false,
+                ForeColor = Theme.TextPrimary,
+                BackColor = Theme.BgCard,
+                Font = new Font("Segoe UI", 9.2f, FontStyle.Bold),
+                Location = new Point(18, 118),
+                AutoSize = true,
+                Cursor = Cursors.Hand
+            };
+            chkSettingsAutostart.CheckedChanged += async (s, e) =>
+            {
+                if (!suppressAutostartEvent) await OnSetAutostartAsync(chkSettingsAutostart.Checked);
+            };
+
             var row1 = new FlowLayoutPanel
             {
-                Location = new Point(18, 92),
+                Location = new Point(18, 152),
                 Size = new Size(820, 44),
                 FlowDirection = FlowDirection.LeftToRight,
                 WrapContents = false,
                 BackColor = Theme.BgCard
             };
 
-            btnAutostart = MakeModernBtn("⚡  Aktifkan Autostart", Theme.BtnSurface, Theme.BgCardHover, Theme.TextPrimary, 175, 36);
-            btnAutostart.Margin = new Padding(0, 0, 10, 0);
-            btnAutostart.Click += async (s, e) => await OnToggleAutostartAsync();
-
             btnEditWslConfig = MakeModernBtn("⚙  Edit .wslconfig (RAM)", Theme.BtnSurface, Theme.BgCardHover, Theme.TextPrimary, 185, 36);
             btnEditWslConfig.Margin = new Padding(0, 0, 10, 0);
             btnEditWslConfig.Click += (s, e) => OnEditWslConfig();
 
             btnPrune = MakeModernBtn("🧹  Prune Docker & Shrink Disk", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentBlue, 215, 36);
+            btnPrune.Margin = new Padding(0, 0, 10, 0);
             btnPrune.Click += async (s, e) => await OnPruneDockerAsync();
 
-            row1.Controls.AddRange(new Control[] { btnAutostart, btnEditWslConfig, btnPrune });
-            cardWs.Controls.AddRange(new Control[] { lblWsTitle, lblDataPath, row1 });
+            btnCheckUpdate = MakeModernBtn("🔄  Cek Update (v" + Program.AppVersion + ")", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentGreen, 185, 36);
+            btnCheckUpdate.Click += async (s, e) => await OnCheckUpdateAsync(false);
+
+            row1.Controls.AddRange(new Control[] { btnEditWslConfig, btnPrune, btnCheckUpdate });
+            cardWs.Controls.AddRange(new Control[] { lblWsTitle, lblDataPath, chkSettingsAutostart, row1 });
 
             var spacer = new Panel { Dock = DockStyle.Top, Height = 14, BackColor = Theme.BgWindow };
 
@@ -774,7 +894,8 @@ namespace LiTerWindows
             btnDockerPs.Enabled = !state && isInstalled;
             btnStopVm.Enabled = !state && isInstalled;
             btnPrune.Enabled = !state && isInstalled;
-            btnAutostart.Enabled = !state && isInstalled;
+            chkSidebarAutostart.Enabled = !state && isInstalled;
+            chkSettingsAutostart.Enabled = !state && isInstalled;
             btnInstall.Enabled = !state;
             btnUninstall.Enabled = !state && isInstalled;
             btnRefresh.Enabled = !state;
@@ -787,10 +908,11 @@ namespace LiTerWindows
             Cursor = state ? Cursors.WaitCursor : Cursors.Default;
         }
 
-        private async Task RefreshStatusAsync()
+        private async Task RefreshStatusAsync(bool silent = false)
         {
-            if (busy) return;
-            SetBusy(true);
+            if (isRefreshing || (!silent && busy)) return;
+            isRefreshing = true;
+            if (!silent) SetBusy(true);
             try
             {
                 var info = await Task.Run(() => LiTerEngine.GetStatus());
@@ -808,7 +930,9 @@ namespace LiTerWindows
 
                 lblSidebarStatus.Text = !info.DistroInstalled
                     ? "○ Not Installed"
-                    : (info.DockerRunning ? "● Docker Running" : "○ Docker Idle");
+                    : (info.DockerRunning
+                        ? (string.IsNullOrEmpty(info.DockerVersion) ? "● Docker Running" : "● Docker " + info.DockerVersion)
+                        : "○ Docker Idle");
                 lblSidebarStatus.ForeColor = info.DockerRunning ? Theme.AccentGreen : Theme.TextMuted;
 
                 lblAutostartVal.Text = info.AutostartEnabled ? "ON" : "OFF";
@@ -817,25 +941,56 @@ namespace LiTerWindows
                 lblDiskVal.Text = info.VhdxSizeText;
                 lblDiskVal.ForeColor = Theme.AccentAmber;
 
-                btnAutostart.Text = info.AutostartEnabled ? "⚡  Matikan Autostart" : "⚡  Aktifkan Autostart";
-                btnAutostart.FitText(28);
+                suppressAutostartEvent = true;
+                chkSidebarAutostart.Checked = info.AutostartEnabled;
+                chkSidebarAutostart.ForeColor = info.AutostartEnabled ? Theme.AccentPurple : Theme.TextMuted;
+                chkSettingsAutostart.Checked = info.AutostartEnabled;
+                chkSettingsAutostart.ForeColor = info.AutostartEnabled ? Theme.AccentPurple : Theme.TextPrimary;
+                suppressAutostartEvent = false;
                 btnInstall.Text = info.DistroInstalled ? "↻  Reinstall LiTer" : "⬇  Install Sekarang";
                 btnInstall.FitText(28);
+
+                if (!busy)
+                {
+                    btnDockerPs.Enabled = isInstalled;
+                    btnStopVm.Enabled = isInstalled;
+                    btnPrune.Enabled = isInstalled;
+                    chkSidebarAutostart.Enabled = isInstalled;
+                    chkSettingsAutostart.Enabled = isInstalled;
+                    btnUninstall.Enabled = isInstalled;
+                    btnStackStop.Enabled = isInstalled;
+                }
 
                 RenderStacks(stacks);
             }
             catch (Exception ex)
             {
-                AppendLog("ERROR cek status: " + ex.Message);
+                if (!silent) AppendLog("ERROR cek status: " + ex.Message);
             }
             finally
             {
-                SetBusy(false);
+                if (!silent) SetBusy(false);
+                isRefreshing = false;
             }
         }
 
         private void RenderStacks(List<StackInfo> stacks)
         {
+            var sigBuilder = new StringBuilder();
+            foreach (var st in stacks)
+            {
+                sigBuilder.Append(st.Name).Append('|').Append(st.Image).Append('|')
+                    .Append(st.PortsDisplay).Append('|').Append(st.HasCompose).Append('|')
+                    .Append(st.IsRunning).Append(';');
+            }
+            string sig = sigBuilder.ToString();
+            if (sig == lastGridSignature && gridStacks.Rows.Count == stacks.Count)
+            {
+                currentStacks = stacks;
+                return;
+            }
+            lastGridSignature = sig;
+
             string prevSelected = gridStacks.SelectedRows.Count > 0
                 ? Convert.ToString(gridStacks.SelectedRows[0].Cells[0].Value)
                 : null;
@@ -887,6 +1042,12 @@ namespace LiTerWindows
             using (var modal = new ContainerModalForm(null, null, usedPorts))
             {
                 if (modal.ShowDialog(this) != DialogResult.OK) return;
+                if (modal.BuildAlreadyCompleted)
+                {
+                    AppendLog("Project '" + modal.StackName + "' dibuat & dijalankan via modal.");
+                    await RefreshStatusAsync();
+                    return;
+                }
                 LiTerEngine.SaveStack(modal.StackName, modal.ComposeYaml, modal.HasNginx, modal.HasPhp, modal.HasSqlite, modal.HasAppFolder);
                 AppendLog("Project '" + modal.StackName + "' dibuat di containers\\" + modal.StackName + "\\docker-compose.yml");
                 if (modal.RunAfterSave)
@@ -911,6 +1072,12 @@ namespace LiTerWindows
             using (var modal = new ContainerModalForm(st.Name, existingYaml, usedPorts))
             {
                 if (modal.ShowDialog(this) != DialogResult.OK) return;
+                if (modal.BuildAlreadyCompleted)
+                {
+                    AppendLog("Project '" + modal.StackName + "' diperbarui & dijalankan via modal.");
+                    await RefreshStatusAsync();
+                    return;
+                }
                 LiTerEngine.SaveStack(modal.StackName, modal.ComposeYaml, modal.HasNginx, modal.HasPhp, modal.HasSqlite, modal.HasAppFolder);
                 AppendLog("Project '" + modal.StackName + "' diperbarui.");
                 if (modal.RunAfterSave)
@@ -1110,7 +1277,33 @@ namespace LiTerWindows
             catch (Exception ex)
             {
                 AppendLog("ERROR instalasi: " + ex.Message);
-                MessageBox.Show(ex.Message, "Instalasi Gagal", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                if (ex.Message.IndexOf("wsl.exe", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    ex.Message.IndexOf("WSL2", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    var ask = MessageBox.Show(
+                        ex.Message + "\n\nIngin menjalankan aktivasi WSL2 otomatis sebagai Administrator sekarang?\n(Setelah selesai, jika diminta restart PC silakan restart; atau gunakan LiTer-Setup.exe untuk panduan cek requirement penuh.)",
+                        "Aktivasi WSL2 Diperlukan",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Warning);
+                    if (ask == DialogResult.Yes)
+                    {
+                        try
+                        {
+                            Process.Start(new ProcessStartInfo
+                            {
+                                FileName = "powershell.exe",
+                                Arguments = "-NoProfile -ExecutionPolicy Bypass -Command \"Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Windows-Subsystem-Linux -All -NoRestart | Out-Null; Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform -All -NoRestart | Out-Null; wsl --install --no-distribution; Write-Host ''; Write-Host 'Selesai. Jika baru pertama kali mengaktifkan WSL2, silakan Restart PC.'; Read-Host 'Tekan Enter untuk menutup'\"",
+                                Verb = "runas",
+                                UseShellExecute = true
+                            });
+                        }
+                        catch { }
+                    }
+                }
+                else
+                {
+                    MessageBox.Show(ex.Message, "Instalasi Gagal", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
             }
             finally
             {
@@ -1184,10 +1377,117 @@ namespace LiTerWindows
             await RefreshStatusAsync();
         }
 
-        private async Task OnToggleAutostartAsync()
+        private async Task OnCheckUpdateAsync(bool silent)
         {
+            if (btnCheckUpdate != null) btnCheckUpdate.Enabled = !silent ? false : btnCheckUpdate.Enabled;
+            try
+            {
+                var info = await Task.Run(() => LiTerEngine.CheckLatestRelease());
+                latestUpdate = info;
+                if (info != null && info.UpdateAvailable)
+                {
+                    if (btnUpdateSidebar != null)
+                    {
+                        btnUpdateSidebar.Text = "⬆  Update " + info.LatestTag;
+                        btnUpdateSidebar.Visible = true;
+                    }
+                    if (btnCheckUpdate != null)
+                        btnCheckUpdate.Text = "⬆  Update ke " + info.LatestTag;
+
+                    if (!silent)
+                    {
+                        var ans = MessageBox.Show(
+                            "Versi baru LiTer " + info.LatestTag + " sudah tersedia!\n" +
+                            "Versi terpasang : v" + Program.AppVersion + " (" + Program.ModeLabel + ")\n\n" +
+                            "Unduh & terapkan pembaruan otomatis sekarang?",
+                            "Update LiTer Tersedia",
+                            MessageBoxButtons.YesNo,
+                            MessageBoxIcon.Information);
+                        if (ans == DialogResult.Yes)
+                            await ApplySelfUpdateAsync(info);
+                    }
+                    else
+                    {
+                        AppendLog("Update tersedia: LiTer " + info.LatestTag + " (klik tombol Update di sidebar).");
+                    }
+                }
+                else if (!silent)
+                {
+                    string msg = (info != null && !string.IsNullOrEmpty(info.Error))
+                        ? "Gagal cek update: " + info.Error
+                        : "Kamu sudah memakai versi terbaru (v" + Program.AppVersion + ").";
+                    MessageBox.Show(msg, "Cek Update LiTer", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+            }
+            catch (Exception ex)
+            {
+                if (!silent) MessageBox.Show("Gagal cek update: " + ex.Message, "Cek Update", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            finally
+            {
+                if (btnCheckUpdate != null) btnCheckUpdate.Enabled = true;
+            }
+        }
+
+        private async Task ApplySelfUpdateAsync(UpdateInfo info)
+        {
+            if (info == null || string.IsNullOrEmpty(info.DownloadUrl))
+            {
+                MessageBox.Show("Link download release belum tersedia di GitHub.", "Update", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
             SetBusy(true);
-            bool target = !isAutostartOn;
+            AppendLog("Mengunduh pembaruan " + info.LatestTag + " (" + info.AssetName + ")...");
+            try
+            {
+                string tempFile = Path.Combine(Path.GetTempPath(), "liter-update-" + info.AssetName);
+                await Task.Run(() =>
+                {
+                    using (var wc = new WebClient())
+                    {
+                        wc.Headers.Add("User-Agent", "LiTer-Windows/" + Program.AppVersion);
+                        wc.DownloadFile(info.DownloadUrl, tempFile);
+                    }
+                    if (!File.Exists(tempFile) || new FileInfo(tempFile).Length < 50 * 1024)
+                        throw new InvalidOperationException("File update tidak lengkap.");
+                });
+
+                if (Program.IsPortable || info.AssetName.IndexOf("Setup", StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    string currentExe = Application.ExecutablePath;
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = "cmd.exe",
+                        Arguments = "/c ping 127.0.0.1 -n 3 >nul & move /y \"" + tempFile + "\" \"" + currentExe + "\" & start \"\" \"" + currentExe + "\"",
+                        UseShellExecute = false,
+                        CreateNoWindow = true
+                    });
+                }
+                else
+                {
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = tempFile,
+                        UseShellExecute = true
+                    });
+                }
+                Application.Exit();
+            }
+            catch (Exception ex)
+            {
+                AppendLog("ERROR update: " + ex.Message);
+                MessageBox.Show("Gagal mengunduh update: " + ex.Message, "Update Gagal", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+        }
+
+        private async Task OnSetAutostartAsync(bool target)
+        {
+            if (busy || target == isAutostartOn) return;
+            SetBusy(true);
             try
             {
                 await Task.Run(() => LiTerEngine.SetAutostart(target, AppendLog));
@@ -1253,6 +1553,7 @@ namespace LiTerWindows
     {
         public bool DistroInstalled;
         public bool DockerRunning;
+        public string DockerVersion = "";
         public bool AutostartEnabled;
         public string VhdxSizeText = "0 MB";
     }
@@ -1266,6 +1567,16 @@ namespace LiTerWindows
         public bool HasCompose;
         public bool IsRunning;
         public string FolderPath;
+    }
+
+    internal sealed class UpdateInfo
+    {
+        public string LatestTag;
+        public string LatestVersion;
+        public string AssetName;
+        public string DownloadUrl;
+        public bool UpdateAvailable;
+        public string Error;
     }
 
     internal static class LiTerEngine
@@ -1303,6 +1614,15 @@ namespace LiTerWindows
                         map[p] = name;
                 }
             }
+            try
+            {
+                foreach (IPEndPoint ep in IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners())
+                {
+                    if (ep.Port > 0 && !map.ContainsKey(ep.Port))
+                        map[ep.Port] = "Windows Host";
+                }
+            }
+            catch { }
             return map;
         }
 
@@ -1311,9 +1631,25 @@ namespace LiTerWindows
             var result = new List<StackInfo>();
             Directory.CreateDirectory(Program.ContainersDir);
 
-            string runningNames = checkRunningDocker
-                ? RunProcessCapture("wsl.exe", "-d " + Program.DistroName + " -- docker ps --format \"{{.Names}}\"")
+            int rc = 0;
+            string runningLines = checkRunningDocker
+                ? RunProcessStdout("wsl.exe", "-d " + Program.DistroName + " -- /bin/sh -c \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin docker ps --format '{{.Names}}|{{.Labels}}' 2>/dev/null\"", out rc)
                 : "";
+            if (checkRunningDocker && rc != 0) runningLines = "";
+
+            var runningNames = new List<string>();
+            var runningComposeProjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string rawLine in (runningLines ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string[] parts = rawLine.Split('|');
+                if (parts.Length > 0 && !string.IsNullOrWhiteSpace(parts[0]))
+                    runningNames.Add(parts[0].Trim());
+                if (parts.Length > 1 && !string.IsNullOrWhiteSpace(parts[1]))
+                {
+                    Match pm = Regex.Match(parts[1], @"com\.docker\.compose\.project=([^,\s]+)");
+                    if (pm.Success) runningComposeProjects.Add(pm.Groups[1].Value.Trim());
+                }
+            }
 
             foreach (string dir in Directory.GetDirectories(Program.ContainersDir))
             {
@@ -1360,10 +1696,20 @@ namespace LiTerWindows
                     }
                 }
 
-                bool running = !string.IsNullOrWhiteSpace(runningNames) &&
-                    (runningNames.IndexOf("liter-" + name, StringComparison.OrdinalIgnoreCase) >= 0 ||
-                     runningNames.IndexOf(name + "-", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                     runningNames.IndexOf(name + "_", StringComparison.OrdinalIgnoreCase) >= 0);
+                bool running = runningComposeProjects.Contains(name);
+                if (!running)
+                {
+                    foreach (string rn in runningNames)
+                    {
+                        if (rn.StartsWith("liter-" + name, StringComparison.OrdinalIgnoreCase) ||
+                            rn.StartsWith(name + "-", StringComparison.OrdinalIgnoreCase) ||
+                            rn.StartsWith(name + "_", StringComparison.OrdinalIgnoreCase))
+                        {
+                            running = true;
+                            break;
+                        }
+                    }
+                }
 
                 result.Add(new StackInfo
                 {
@@ -1443,17 +1789,16 @@ namespace LiTerWindows
         public static int ComposeUp(string stackName, Action<string> log)
         {
             EnsureContainersLink();
-            // Ensure dockerd is running and ready before compose up
-            RunProcessCapture("wsl.exe", "-d " + Program.DistroName + " -- /usr/local/bin/liter-boot.sh");
-            for (int i = 0; i < 10; i++)
+            string ver = EnsureDockerReady(18);
+            if (string.IsNullOrWhiteSpace(ver))
             {
-                string ok = RunProcessCapture("wsl.exe", "-d " + Program.DistroName + " -- docker info --format \"{{.ServerVersion}}\"");
-                if (!string.IsNullOrWhiteSpace(ok) && ok.IndexOf("Cannot connect", StringComparison.OrdinalIgnoreCase) < 0) break;
-                System.Threading.Thread.Sleep(500);
+                string errTail = RunProcessCapture("wsl.exe", "-d " + Program.DistroName + " -- /bin/sh -c \"tail -n 10 /var/log/dockerd.log 2>/dev/null\"");
+                Log(log, "Docker Engine gagal siap dalam 18 detik." + (string.IsNullOrWhiteSpace(errTail) ? "" : " Log: " + errTail.Trim()));
+                return 1;
             }
             string wslDir = Program.ToWslPath(Path.Combine(Program.ContainersDir, stackName));
             return RunProcessStream("wsl.exe",
-                "-d " + Program.DistroName + " -- /bin/sh -c \"cd '" + wslDir + "' && docker compose up -d\"", log);
+                "-d " + Program.DistroName + " -- /bin/sh -c \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; cd '" + wslDir + "' && docker compose up -d\"", log);
         }
 
         public static int ComposeDown(string stackName, bool removeVolumes, Action<string> log)
@@ -1461,7 +1806,7 @@ namespace LiTerWindows
             string wslDir = Program.ToWslPath(Path.Combine(Program.ContainersDir, stackName));
             string flags = removeVolumes ? "down -v" : "down";
             return RunProcessStream("wsl.exe",
-                "-d " + Program.DistroName + " -- /bin/sh -c \"cd '" + wslDir + "' && docker compose " + flags + "\"", log);
+                "-d " + Program.DistroName + " -- /bin/sh -c \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; cd '" + wslDir + "' && docker compose " + flags + "\"", log);
         }
         public static StatusInfo GetStatus()
         {
@@ -1469,12 +1814,21 @@ namespace LiTerWindows
             info.DistroInstalled = IsDistroInstalled();
             if (info.DistroInstalled)
             {
-                string running = RunProcessCapture("wsl.exe", "-l --running -q");
+                int rc;
+                string running = RunProcessStdout("wsl.exe", "-l --running -q", out rc);
                 bool distroRunning = ContainsLine(running, Program.DistroName);
                 if (distroRunning)
                 {
-                    string pid = RunProcessCapture("wsl.exe", "-d " + Program.DistroName + " -- pgrep -x dockerd");
-                    info.DockerRunning = !string.IsNullOrWhiteSpace(pid);
+                    // Note: BusyBox `pgrep -x dockerd` returns empty on Alpine; verify the live Docker API socket instead.
+                    int dvRc;
+                    string dv = RunProcessStdout("wsl.exe",
+                        "-d " + Program.DistroName + " -- /bin/sh -c \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin [ -S /var/run/docker.sock ] && docker info --format '{{.ServerVersion}}' 2>/dev/null\"",
+                        out dvRc);
+                    if (dvRc == 0 && !string.IsNullOrWhiteSpace(dv))
+                    {
+                        info.DockerRunning = true;
+                        info.DockerVersion = dv.Trim();
+                    }
                 }
             }
 
@@ -1495,13 +1849,62 @@ namespace LiTerWindows
             return info;
         }
 
+        private static string EnsureDockerReady(int maxWaitSeconds)
+        {
+            // Self-heal existing installs whose liter-boot.sh lacked PATH / --userland-proxy-path or used BusyBox `pgrep -x dockerd`
+            string repairCmd =
+                "if ! grep -q 'docker info' /usr/local/bin/liter-boot.sh 2>/dev/null; then " +
+                "printf '%s\\n' '#!/bin/sh' 'export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' 'mkdir -p /var/log /run' 'if ! docker info >/dev/null 2>&1 && ! pgrep -f /usr/bin/dockerd >/dev/null 2>&1; then' '    nohup /usr/bin/dockerd --userland-proxy-path=/usr/bin/docker-proxy >/var/log/dockerd.log 2>&1 </dev/null &' 'fi' > /usr/local/bin/liter-boot.sh && chmod 755 /usr/local/bin/liter-boot.sh; " +
+                "fi; " +
+                "if ! grep -q 'liter-keepalive.pid' /usr/local/bin/liter-keepalive 2>/dev/null; then " +
+                "printf '%s\\n' '#!/bin/sh' 'export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' 'echo $$ > /var/run/liter-keepalive.pid' '/usr/local/bin/liter-boot.sh' 'exec sleep infinity' > /usr/local/bin/liter-keepalive && chmod 755 /usr/local/bin/liter-keepalive; " +
+                "fi; " +
+                "/usr/local/bin/liter-boot.sh";
+            RunProcessCapture("wsl.exe", "-d " + Program.DistroName + " -- /bin/sh -c \"" + repairCmd + "\"");
+
+            // Keep WSL2 distro alive in background while Docker is active (at most 1 keepalive process, terminated on Stop All)
+            int kaRc;
+            RunProcessStdout("wsl.exe", "-d " + Program.DistroName + " -- /bin/sh -c \"[ -s /var/run/liter-keepalive.pid ] && kill -0 $(cat /var/run/liter-keepalive.pid) 2>/dev/null\"", out kaRc);
+            if (kaRc != 0)
+            {
+                try
+                {
+                    var p = Process.Start(new ProcessStartInfo
+                    {
+                        FileName = "wsl.exe",
+                        Arguments = "-d " + Program.DistroName + " --exec /usr/local/bin/liter-keepalive",
+                        UseShellExecute = false,
+                        CreateNoWindow = true
+                    });
+                    if (p != null) p.Dispose();
+                }
+                catch { }
+            }
+
+            int attempts = Math.Max(1, (maxWaitSeconds * 1000) / 400);
+            for (int i = 0; i < attempts; i++)
+            {
+                int rc;
+                string ver = RunProcessStdout("wsl.exe",
+                    "-d " + Program.DistroName + " -- /bin/sh -c \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin docker info --format '{{.ServerVersion}}' 2>/dev/null\"",
+                    out rc);
+                if (rc == 0 && !string.IsNullOrWhiteSpace(ver))
+                    return ver.Trim();
+                System.Threading.Thread.Sleep(400);
+            }
+            return null;
+        }
+
         public static string StartDockerEngine()
         {
             EnsureContainersLink();
-            RunProcessCapture("wsl.exe", "-d " + Program.DistroName + " -- /usr/local/bin/liter-boot.sh");
-            System.Threading.Thread.Sleep(1000);
-            string ver = RunProcessCapture("wsl.exe", "-d " + Program.DistroName + " -- docker version --format \"Docker Engine {{.Server.Version}} aktif & siap dipakai!\"");
-            return string.IsNullOrWhiteSpace(ver) ? "LiTer WSL2 & dockerd dinyalakan (tunggu 1-2 detik untuk siap)." : ver.Trim();
+            string ver = EnsureDockerReady(15);
+            if (!string.IsNullOrWhiteSpace(ver))
+                return "Docker Engine " + ver + " aktif & siap dipakai!";
+            string errTail = RunProcessCapture("wsl.exe", "-d " + Program.DistroName + " -- /bin/sh -c \"tail -n 5 /var/log/dockerd.log 2>/dev/null\"");
+            return string.IsNullOrWhiteSpace(errTail)
+                ? "LiTer WSL2 & dockerd dinyalakan (tunggu 1-2 detik untuk siap)."
+                : "Dockerd gagal start: " + errTail.Trim();
         }
 
         public static void EnsureContainersLink()
@@ -1551,7 +1954,6 @@ namespace LiTerWindows
                 RunProcessCapture("wsl.exe", "--unregister " + Program.DistroName);
             }
 
-            Directory.CreateDirectory(Program.WslDir);
             Directory.CreateDirectory(Program.ContainersDir);
             Directory.CreateDirectory(Program.CacheDir);
 
@@ -1599,19 +2001,19 @@ namespace LiTerWindows
 
         public static string CheckDockerContainers()
         {
-            // Ensure dockerd is started first, then list containers
-            RunProcessCapture("wsl.exe", "-d " + Program.DistroName + " -- /usr/local/bin/liter-boot.sh");
-            System.Threading.Thread.Sleep(800);
-            string ver = RunProcessCapture("wsl.exe", "-d " + Program.DistroName + " -- docker version --format \"Docker {{.Server.Version}} (API {{.Server.APIVersion}})\"");
-            string ps = RunProcessCapture("wsl.exe", "-d " + Program.DistroName + " -- docker ps -a --format \"table {{.Names}}\t{{.Image}}\t{{.Status}}\"");
-            return (string.IsNullOrWhiteSpace(ver) ? "Dockerd masih booting, coba klik lagi 2 detik lagi." : ver.Trim()) + "\n" + ps;
+            string ready = EnsureDockerReady(15);
+            if (string.IsNullOrWhiteSpace(ready))
+                return "Dockerd belum siap atau gagal start (cek /var/log/dockerd.log).";
+            int rc;
+            string ver = RunProcessStdout("wsl.exe", "-d " + Program.DistroName + " -- /bin/sh -c \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin docker version --format 'Docker {{.Server.Version}} (API {{.Server.APIVersion}})'\"", out rc);
+            string ps = RunProcessStdout("wsl.exe", "-d " + Program.DistroName + " -- /bin/sh -c \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin docker ps -a --format 'table {{.Names}}\\t{{.Image}}\\t{{.Status}}'\"", out rc);
+            return (string.IsNullOrWhiteSpace(ver) ? "Dockerd aktif" : ver.Trim()) + "\n" + ps;
         }
 
         public static string PruneDocker()
         {
-            RunProcessCapture("wsl.exe", "-d " + Program.DistroName + " -- /usr/local/bin/liter-boot.sh");
-            System.Threading.Thread.Sleep(500);
-            return RunProcessCapture("wsl.exe", "-d " + Program.DistroName + " -- docker system prune -af");
+            EnsureDockerReady(15);
+            return RunProcessCapture("wsl.exe", "-d " + Program.DistroName + " -- /bin/sh -c \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin docker system prune -af\"");
         }
 
         public static int StopDistro(Action<string> log)
@@ -1674,7 +2076,7 @@ namespace LiTerWindows
             return cfgPath;
         }
 
-        private static bool IsDistroInstalled()
+        public static bool IsDistroInstalled()
         {
             return ContainsLine(RunProcessCapture("wsl.exe", "-l -q"), Program.DistroName);
         }
@@ -1696,7 +2098,7 @@ namespace LiTerWindows
             {
                 using (var wc = new WebClient())
                 {
-                    wc.Headers.Add("User-Agent", "LiTer-Windows/1.0");
+                    wc.Headers.Add("User-Agent", "LiTer-Windows/" + Program.AppVersion);
                     string yaml = wc.DownloadString(
                         "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/x86_64/latest-releases.yaml");
                     Match m = Regex.Match(yaml, @"file:\s*(alpine-minirootfs-[0-9\.]+-x86_64\.tar\.gz)");
@@ -1706,6 +2108,62 @@ namespace LiTerWindows
             }
             catch { }
             return Program.FallbackAlpineUrl;
+        }
+
+        public static UpdateInfo CheckLatestRelease()
+        {
+            var res = new UpdateInfo();
+            try
+            {
+                using (var wc = new WebClient())
+                {
+                    wc.Encoding = Encoding.UTF8;
+                    wc.Headers.Add("User-Agent", "LiTer-Windows/" + Program.AppVersion);
+                    wc.Headers.Add("Accept", "application/vnd.github+json");
+                    string json = wc.DownloadString("https://api.github.com/repos/vibrainstudioofficial/LiTer/releases/latest");
+                    Match mTag = Regex.Match(json, @"""tag_name""\s*:\s*""([^""]+)""");
+                    if (!mTag.Success) return res;
+
+                    res.LatestTag = mTag.Groups[1].Value.Trim();
+                    res.LatestVersion = res.LatestTag.TrimStart('v', 'V');
+
+                    string preferred = Program.IsPortable ? "LiTer-Portable.exe" : "LiTer-Setup.exe";
+                    string fallbackAsset = "LiTer.exe";
+                    string bestUrl = "";
+                    string bestName = "";
+
+                    int assetsIdx = json.IndexOf("\"assets\"", StringComparison.OrdinalIgnoreCase);
+                    string assetsJson = assetsIdx >= 0 ? json.Substring(assetsIdx) : json;
+                    foreach (Match mAsset in Regex.Matches(assetsJson, @"""name""\s*:\s*""([^""]+\.(?:exe|apk|deb))"".*?""browser_download_url""\s*:\s*""([^""]+)""", RegexOptions.Singleline))
+                    {
+                        string name = mAsset.Groups[1].Value;
+                        string url = mAsset.Groups[2].Value;
+                        if (name.Equals(preferred, StringComparison.OrdinalIgnoreCase))
+                        {
+                            bestName = name;
+                            bestUrl = url;
+                            break;
+                        }
+                        if (string.IsNullOrEmpty(bestUrl) && name.Equals(fallbackAsset, StringComparison.OrdinalIgnoreCase))
+                        {
+                            bestName = name;
+                            bestUrl = url;
+                        }
+                    }
+                    res.AssetName = bestName;
+                    res.DownloadUrl = bestUrl;
+
+                    Version curV;
+                    Version remV;
+                    if (Version.TryParse(Program.AppVersion, out curV) && Version.TryParse(res.LatestVersion, out remV))
+                        res.UpdateAvailable = remV > curV;
+                }
+            }
+            catch (Exception ex)
+            {
+                res.Error = ex.Message;
+            }
+            return res;
         }
 
         private static string FindInPath(string exe)
@@ -1722,6 +2180,35 @@ namespace LiTerWindows
                 catch { }
             }
             return null;
+        }
+
+        private static string RunProcessStdout(string fileName, string arguments, out int exitCode)
+        {
+            exitCode = -1;
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = fileName,
+                    Arguments = arguments,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true
+                };
+                using (Process p = Process.Start(psi))
+                {
+                    string stdout = p.StandardOutput.ReadToEnd();
+                    p.StandardError.ReadToEnd();
+                    p.WaitForExit();
+                    exitCode = p.ExitCode;
+                    return stdout ?? "";
+                }
+            }
+            catch
+            {
+                return "";
+            }
         }
 
         private static string RunProcessCapture(string fileName, string arguments)
@@ -1836,15 +2323,18 @@ EOF
 
 cat > /usr/local/bin/liter-boot.sh <<'EOF'
 #!/bin/sh
+export PATH=""/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin""
 mkdir -p /var/log /run
-if ! pgrep -x dockerd >/dev/null 2>&1; then
-    nohup /usr/bin/dockerd >/var/log/dockerd.log 2>&1 </dev/null &
+if ! docker info >/dev/null 2>&1 && ! pgrep -f '/usr/bin/dockerd' >/dev/null 2>&1; then
+    nohup /usr/bin/dockerd --userland-proxy-path=/usr/bin/docker-proxy >/var/log/dockerd.log 2>&1 </dev/null &
 fi
 EOF
 chmod 755 /usr/local/bin/liter-boot.sh
 
 cat > /usr/local/bin/liter-keepalive <<'EOF'
 #!/bin/sh
+export PATH=""/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin""
+echo $$ > /var/run/liter-keepalive.pid
 /usr/local/bin/liter-boot.sh
 exec sleep infinity
 EOF

@@ -18,16 +18,22 @@ import subprocess
 import threading
 import time
 import urllib.parse
+import urllib.request
+import uuid
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = BASE_DIR / "web"
 DEFAULT_CONTAINERS_DIR = Path(os.environ.get("LITER_CONTAINERS_DIR", "/opt/liter/containers"))
+GITHUB_RELEASES_API = "https://api.github.com/repos/vibrainstudioofficial/LiTer/releases/latest"
+FALLBACK_VERSION = "1.0.1"
 
 COMPOSE_FILENAMES = ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml")
 
 ACTIVITY_LOG = []
 LOG_LOCK = threading.Lock()
+BUILD_JOBS = {}
+JOBS_LOCK = threading.Lock()
 
 
 def add_log(msg: str) -> None:
@@ -64,7 +70,7 @@ def detect_compose_cmd():
     return ["docker", "compose"]
 
 
-def run_cmd(cmd, cwd=None, timeout=180):
+def run_cmd(cmd, cwd=None, timeout=180, stdout_only=False):
     try:
         res = subprocess.run(
             cmd,
@@ -73,6 +79,8 @@ def run_cmd(cmd, cwd=None, timeout=180):
             text=True,
             timeout=timeout,
         )
+        if stdout_only:
+            return res.returncode, (res.stdout or "").strip()
         out = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
         return res.returncode, out
     except FileNotFoundError:
@@ -81,6 +89,35 @@ def run_cmd(cmd, cwd=None, timeout=180):
         return 124, f"Command timed out after {timeout}s"
     except Exception as exc:
         return 1, str(exc)
+
+
+def control_docker_service(action: str):
+    """Run start/stop/restart on the system Docker service via systemd or SysVinit."""
+    if shutil.which("systemctl") and Path("/run/systemd/system").is_dir():
+        return run_cmd(["systemctl", action, "docker"], timeout=30)
+    return run_cmd(["service", "docker", action], timeout=30)
+
+
+def ensure_docker_running(max_wait_sec: int = 15):
+    """Ensure Docker daemon socket is ready, starting the service if needed."""
+    rc, _ = run_cmd(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=4, stdout_only=True)
+    if rc == 0:
+        return True, ""
+
+    if not shutil.which("docker"):
+        return False, "Docker is not installed on this host."
+
+    add_log("Docker daemon belum aktif, mencoba menyalakan service Docker...")
+    srv_rc, srv_out = control_docker_service("start")
+    deadline = time.monotonic() + max_wait_sec
+    while time.monotonic() < deadline:
+        rc, _ = run_cmd(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=4, stdout_only=True)
+        if rc == 0:
+            return True, ""
+        time.sleep(0.4)
+
+    msg = srv_out or "Docker daemon gagal siap (cek status service docker / /var/run/docker.sock)."
+    return False, msg
 
 
 def parse_ports_from_yaml(yaml_text: str):
@@ -101,30 +138,53 @@ def parse_images_from_yaml(yaml_text: str):
     return images
 
 
-def get_used_ports(containers_dir: Path, exclude_name: str = ""):
-    used = {}
-    if not containers_dir.exists():
-        return used
-    for entry in sorted(containers_dir.iterdir()):
-        if not entry.is_dir() or entry.name.startswith("."):
-            continue
-        if exclude_name and entry.name.lower() == exclude_name.lower():
-            continue
-        cf = find_compose_file(entry)
-        if not cf:
+def get_host_listening_ports():
+    """Return active TCP listening ports on the Linux host from /proc/net/tcp*."""
+    ports = set()
+    for proc_file in ("/proc/net/tcp", "/proc/net/tcp6"):
+        p = Path(proc_file)
+        if not p.is_file():
             continue
         try:
-            text = cf.read_text(encoding="utf-8", errors="replace")
-            for p in parse_ports_from_yaml(text):
-                if str(p) not in used:
-                    used[str(p)] = entry.name
+            lines = p.read_text(encoding="utf-8", errors="replace").splitlines()[1:]
+            for line in lines:
+                cols = line.split()
+                if len(cols) >= 4 and cols[3] == "0A":  # 0A = TCP_LISTEN
+                    hex_port = cols[1].rsplit(":", 1)[-1]
+                    port_num = int(hex_port, 16)
+                    if 1 <= port_num <= 65535:
+                        ports.add(port_num)
         except Exception:
             pass
+    return ports
+
+
+def get_used_ports(containers_dir: Path, exclude_name: str = ""):
+    used = {}
+    if containers_dir.exists():
+        for entry in sorted(containers_dir.iterdir()):
+            if not entry.is_dir() or entry.name.startswith("."):
+                continue
+            if exclude_name and entry.name.lower() == exclude_name.lower():
+                continue
+            cf = find_compose_file(entry)
+            if not cf:
+                continue
+            try:
+                text = cf.read_text(encoding="utf-8", errors="replace")
+                for p in parse_ports_from_yaml(text):
+                    if str(p) not in used:
+                        used[str(p)] = entry.name
+            except Exception:
+                pass
+    for hp in get_host_listening_ports():
+        if str(hp) not in used:
+            used[str(hp)] = "Host OS"
     return used
 
 
 def get_running_container_names():
-    rc, out = run_cmd(["docker", "ps", "--format", "{{.Names}}"], timeout=6)
+    rc, out = run_cmd(["docker", "ps", "--format", "{{.Names}}"], timeout=6, stdout_only=True)
     if rc != 0:
         return set()
     return {line.strip() for line in out.splitlines() if line.strip()}
@@ -184,7 +244,7 @@ def read_os_pretty_name():
 
 
 def get_lan_ips():
-    rc, out = run_cmd(["hostname", "-I"], timeout=3)
+    rc, out = run_cmd(["hostname", "-I"], timeout=3, stdout_only=True)
     if rc == 0 and out.strip():
         return [ip for ip in out.strip().split() if ":" not in ip]
     return []
@@ -194,13 +254,13 @@ def get_host_stats(containers_dir: Path, listen_port: int = 9090):
     docker_ver = ""
     docker_running = False
     docker_installed = shutil.which("docker") is not None
-    rc, out = run_cmd(["docker", "version", "--format", "{{.Server.Version}}"], timeout=5)
+    rc, out = run_cmd(["docker", "version", "--format", "{{.Server.Version}}"], timeout=5, stdout_only=True)
     if rc == 0 and out.strip():
         docker_running = True
         docker_ver = out.strip().splitlines()[0]
 
     compose_ver = ""
-    rc_c, out_c = run_cmd(detect_compose_cmd() + ["version", "--short"], timeout=5)
+    rc_c, out_c = run_cmd(detect_compose_cmd() + ["version", "--short"], timeout=5, stdout_only=True)
     if rc_c == 0 and out_c.strip():
         compose_ver = out_c.strip().splitlines()[0]
 
@@ -238,8 +298,10 @@ def get_host_stats(containers_dir: Path, listen_port: int = 9090):
     disk_used_gb = round(du.used / (1024 ** 3), 1)
 
     running_count = len(get_running_container_names()) if docker_running else 0
+    autostart = get_autostart_status()
 
     return {
+        "appVersion": read_app_version(),
         "hostname": socket.gethostname(),
         "os": read_os_pretty_name(),
         "arch": platform.machine(),
@@ -257,8 +319,134 @@ def get_host_stats(containers_dir: Path, listen_port: int = 9090):
         "dockerVersion": docker_ver,
         "composeVersion": compose_ver,
         "runningContainers": running_count,
+        "autostartSupported": autostart["supported"],
+        "autostartEnabled": autostart["enabled"],
         "containersDir": str(containers_dir),
     }
+
+
+def get_autostart_status():
+    """Return systemd autostart status for liter-homelab and docker services."""
+    if not (shutil.which("systemctl") and Path("/run/systemd/system").is_dir()):
+        return {"supported": False, "enabled": False}
+    rc_l, out_l = run_cmd(["systemctl", "is-enabled", "liter-homelab"], timeout=4, stdout_only=True)
+    rc_d, out_d = run_cmd(["systemctl", "is-enabled", "docker"], timeout=4, stdout_only=True)
+    l_on = rc_l == 0 and out_l.strip() == "enabled"
+    d_on = rc_d == 0 and out_d.strip() == "enabled"
+    return {"supported": True, "enabled": l_on or d_on}
+
+
+def read_app_version():
+    """Read installed LiTer version from local VERSION file or fallback constant."""
+    for cand in (BASE_DIR / "VERSION", BASE_DIR.parent / "VERSION"):
+        try:
+            if cand.is_file():
+                val = cand.read_text(encoding="utf-8", errors="ignore").strip().lstrip("vV")
+                if val:
+                    return val
+        except Exception:
+            pass
+    return FALLBACK_VERSION
+
+
+def _parse_semver(ver: str):
+    parts = []
+    for tok in (ver or "").strip().lstrip("vV").split("."):
+        m = re.match(r"(\d+)", tok)
+        parts.append(int(m.group(1)) if m else 0)
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts[:3])
+
+
+def check_for_updates():
+    """Check GitHub latest release and compare with currently running version."""
+    current = read_app_version()
+    req = urllib.request.Request(
+        GITHUB_RELEASES_API,
+        headers={"Accept": "application/vnd.github+json", "User-Agent": f"LiTer-Linux/{current}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            rel = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception as exc:
+        return {"ok": False, "currentVersion": current, "updateAvailable": False, "error": str(exc)}
+
+    latest_tag = (rel.get("tag_name") or "").strip()
+    latest_ver = latest_tag.lstrip("vV")
+    deb_url = ""
+    deb_name = ""
+    for asset in rel.get("assets") or []:
+        name = asset.get("name") or ""
+        if name.endswith("_all.deb") or name.endswith(".deb"):
+            deb_name = name
+            deb_url = asset.get("browser_download_url") or ""
+            break
+
+    has_update = bool(latest_ver) and _parse_semver(latest_ver) > _parse_semver(current)
+    return {
+        "ok": True,
+        "currentVersion": current,
+        "latestVersion": latest_ver or current,
+        "latestTag": latest_tag or f"v{current}",
+        "updateAvailable": has_update,
+        "downloadUrl": deb_url,
+        "assetName": deb_name,
+        "releaseUrl": rel.get("html_url") or "",
+        "canSelfUpdate": os.geteuid() == 0 if hasattr(os, "geteuid") else False,
+    }
+
+
+def perform_self_update():
+    """Download latest .deb release and upgrade package via apt-get (root required)."""
+    info = check_for_updates()
+    if not info.get("ok"):
+        return False, info.get("error", "Gagal cek update")
+    if not info.get("updateAvailable"):
+        return True, f"Sudah menggunakan versi terbaru (v{info.get('currentVersion')})."
+    deb_url = info.get("downloadUrl")
+    if not deb_url:
+        return False, "Aset .deb tidak ditemukan di release terbaru."
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        return False, f"Jalankan sebagai root untuk auto-update, atau download: {deb_url}"
+
+    deb_tmp = Path("/tmp/liter-homelab-update.deb")
+    req = urllib.request.Request(deb_url, headers={"User-Agent": f"LiTer-Linux/{info['currentVersion']}"})
+    try:
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            deb_tmp.write_bytes(resp.read())
+    except Exception as exc:
+        return False, f"Gagal mengunduh update: {exc}"
+
+    add_log(f"Menginstall update {info.get('latestTag')} dari {deb_url}...")
+    rc, out = run_cmd(["apt-get", "install", "-y", str(deb_tmp)], timeout=180)
+    try:
+        deb_tmp.unlink(missing_ok=True)
+    except Exception:
+        pass
+    if rc == 0:
+        add_log(f"Update {info.get('latestTag')} selesai.")
+        return True, out or f"Berhasil update ke {info.get('latestTag')}."
+    return False, out or f"apt-get install gagal (rc={rc})"
+
+
+def set_autostart(enabled: bool):
+    """Enable or disable systemd autostart on boot for liter-homelab and docker."""
+    if not (shutil.which("systemctl") and Path("/run/systemd/system").is_dir()):
+        return False, "systemd tidak aktif pada environment ini."
+    op = "enable" if enabled else "disable"
+    outputs = []
+    ok_any = False
+    for svc in ("liter-homelab", "docker"):
+        if svc == "docker" and not shutil.which("docker"):
+            continue
+        rc, out = run_cmd(["systemctl", op, svc], timeout=15)
+        if rc == 0:
+            ok_any = True
+        elif out:
+            outputs.append(f"{svc}: {out}")
+    add_log(f"Autostart saat Linux boot {'diaktifkan' if enabled else 'dimatikan'}.")
+    return ok_any, "\n".join(outputs).strip()
 
 
 def save_project(containers_dir: Path, name: str, yaml_text: str, create_helpers: dict):
@@ -308,6 +496,69 @@ def save_project(containers_dir: Path, name: str, yaml_text: str, create_helpers
             db_file.write_bytes(b"")
 
     return proj_dir
+
+
+def start_build_job(containers_dir: Path, name: str, yaml_text: str, helpers: dict) -> str:
+    """Save project and run docker compose up -d asynchronously while streaming logs."""
+    job_id = uuid.uuid4().hex[:12]
+    with JOBS_LOCK:
+        BUILD_JOBS[job_id] = {"done": False, "ok": False, "rc": None, "logs": []}
+        if len(BUILD_JOBS) > 40:
+            oldest = next(iter(BUILD_JOBS))
+            if oldest != job_id:
+                del BUILD_JOBS[oldest]
+
+    def append_job(msg: str) -> None:
+        with JOBS_LOCK:
+            job = BUILD_JOBS.get(job_id)
+            if job is not None:
+                job["logs"].append(msg)
+
+    def worker() -> None:
+        rc = 1
+        try:
+            append_job(f"[LiTer] Menyimpan {containers_dir}/{name}/docker-compose.yml ...")
+            proj_dir = save_project(containers_dir, name, yaml_text, helpers)
+            add_log(f"Project '{name}' disimpan di {proj_dir}/docker-compose.yml")
+
+            ok, err_msg = ensure_docker_running()
+            if not ok:
+                append_job(f"[ERROR] Docker daemon gagal siap: {err_msg}")
+                add_log(f"Gagal menyalakan Docker untuk '{name}': {err_msg}")
+                return
+
+            cmd = detect_compose_cmd() + ["up", "-d"]
+            append_job(f"[LiTer] Menjalankan: {' '.join(cmd)}")
+            add_log(f"Menjalankan project '{name}' (docker compose up -d)...")
+
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(proj_dir),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+            if proc.stdout is not None:
+                for raw in proc.stdout:
+                    line = raw.rstrip("\r\n")
+                    if line:
+                        append_job(line)
+            rc = proc.wait(timeout=300)
+            add_log(f"Project '{name}' up selesai (exit={rc}).")
+        except Exception as exc:
+            append_job(f"[ERROR] {exc}")
+            rc = 1
+        finally:
+            with JOBS_LOCK:
+                job = BUILD_JOBS.get(job_id)
+                if job is not None:
+                    job["done"] = True
+                    job["rc"] = rc
+                    job["ok"] = (rc == 0)
+
+    threading.Thread(target=worker, daemon=True).start()
+    return job_id
 
 
 class LiTerHandler(http.server.BaseHTTPRequestHandler):
@@ -364,6 +615,10 @@ class LiTerHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, {"used": get_used_ports(self.containers_dir, exclude)})
             return
 
+        if path == "/api/system/update-check":
+            self._send_json(200, check_for_updates())
+            return
+
         if path == "/api/docker/ps":
             rc, out = run_cmd(
                 ["docker", "ps", "-a", "--format", "{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}"],
@@ -395,6 +650,18 @@ class LiTerHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, {"name": name, "hasCompose": cf is not None, "yaml": yaml_text})
             return
 
+        m_job = re.match(r"^/api/jobs/([a-f0-9]+)$", path)
+        if m_job:
+            jid = m_job.group(1)
+            with JOBS_LOCK:
+                job = BUILD_JOBS.get(jid)
+                if job is None:
+                    self._send_json(404, {"error": "Job not found"})
+                    return
+                payload = {"done": job["done"], "ok": job["ok"], "rc": job["rc"], "logs": list(job["logs"])}
+            self._send_json(200, payload)
+            return
+
         m_logs = re.match(r"^/api/projects/([a-zA-Z0-9\-_]+)/logs$", path)
         if m_logs:
             name = sanitize_name(m_logs.group(1))
@@ -412,6 +679,21 @@ class LiTerHandler(http.server.BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
+        if path == "/api/projects/build":
+            try:
+                body = self._read_json()
+                name = sanitize_name(body.get("name", ""))
+                yaml_text = body.get("yaml", "")
+                helpers = body.get("helpers") or {}
+                if not name or not yaml_text.strip():
+                    self._send_json(400, {"ok": False, "error": "Invalid project name or YAML"})
+                    return
+                job_id = start_build_job(self.containers_dir, name, yaml_text, helpers)
+                self._send_json(200, {"ok": True, "jobId": job_id, "name": name})
+            except Exception as exc:
+                self._send_json(400, {"ok": False, "error": str(exc)})
+            return
+
         if path == "/api/projects":
             try:
                 body = self._read_json()
@@ -426,6 +708,11 @@ class LiTerHandler(http.server.BaseHTTPRequestHandler):
                 cmd_out = ""
                 rc = 0
                 if run_now:
+                    ok, err_msg = ensure_docker_running()
+                    if not ok:
+                        add_log(f"Gagal menyalakan Docker untuk '{name}': {err_msg}")
+                        self._send_json(500, {"ok": False, "name": name, "output": err_msg})
+                        return
                     add_log(f"Menjalankan project '{name}' (docker compose up -d)...")
                     rc, cmd_out = run_cmd(detect_compose_cmd() + ["up", "-d"], cwd=proj_dir, timeout=300)
                     add_log(f"Project '{name}' up selesai (exit={rc}).")
@@ -443,6 +730,12 @@ class LiTerHandler(http.server.BaseHTTPRequestHandler):
             if not proj_dir.is_dir():
                 self._send_json(404, {"ok": False, "error": "Project not found"})
                 return
+            if action in ("up", "restart", "pull"):
+                ok, err_msg = ensure_docker_running()
+                if not ok:
+                    add_log(f"Docker tidak siap saat {action} '{name}': {err_msg}")
+                    self._send_json(500, {"ok": False, "output": err_msg})
+                    return
             compose = detect_compose_cmd()
             if action == "up":
                 rc, out = run_cmd(compose + ["up", "-d"], cwd=proj_dir, timeout=300)
@@ -468,19 +761,38 @@ class LiTerHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(400, {"ok": False, "error": "Invalid action"})
                 return
             add_log(f"Menjalankan Docker service {action}...")
-            if shutil.which("systemctl") and Path("/run/systemd/system").is_dir():
-                rc, out = run_cmd(["systemctl", action, "docker"], timeout=30)
-            else:
-                rc, out = run_cmd(["service", "docker", action], timeout=30)
+            rc, out = control_docker_service(action)
+            if rc == 0 and action in ("start", "restart"):
+                ok, err_msg = ensure_docker_running()
+                if not ok:
+                    rc = 1
+                    out = err_msg
             add_log(f"Docker service {action} selesai (exit={rc}).")
             self._send_json(200 if rc == 0 else 500, {"ok": rc == 0, "output": out})
             return
 
         if path == "/api/docker/prune":
+            ok, err_msg = ensure_docker_running()
+            if not ok:
+                self._send_json(500, {"ok": False, "output": err_msg})
+                return
             add_log("Menjalankan 'docker system prune -af'...")
             rc, out = run_cmd(["docker", "system", "prune", "-af"], timeout=120)
             add_log("Docker prune selesai.")
             self._send_json(200 if rc == 0 else 500, {"ok": rc == 0, "output": out})
+            return
+
+        if path == "/api/system/autostart":
+            body = self._read_json()
+            enabled = bool(body.get("enabled", False))
+            ok, msg = set_autostart(enabled)
+            status = get_autostart_status()
+            self._send_json(200 if ok else 500, {"ok": ok, "enabled": status["enabled"], "output": msg})
+            return
+
+        if path == "/api/system/update":
+            ok, msg = perform_self_update()
+            self._send_json(200 if ok else 500, {"ok": ok, "output": msg})
             return
 
         self.send_error(404, "Not found")

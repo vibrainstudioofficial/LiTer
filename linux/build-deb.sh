@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
-# Builds a native Debian .deb package: liter-homelab_1.0.0_all.deb
+# Builds a native Debian .deb package: liter-homelab_<VERSION>_all.deb
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PKG_NAME="liter-homelab"
-VERSION="1.0.0"
+ROOT_VERSION_FILE="${SCRIPT_DIR}/../VERSION"
+if [ -f "${ROOT_VERSION_FILE}" ]; then
+    VERSION="$(tr -d ' \t\r\n' < "${ROOT_VERSION_FILE}")"
+else
+    VERSION="1.0.1"
+fi
 WORK_DIR="/tmp/${PKG_NAME}-deb-build-$$"
 OUT_DEB="${SCRIPT_DIR}/${PKG_NAME}_${VERSION}_all.deb"
 
@@ -23,6 +28,7 @@ mkdir -p "${WORK_DIR}/DEBIAN" \
          "${WORK_DIR}/usr/share/applications"
 
 cp -f "${SCRIPT_DIR}/liter_homelab.py" "${WORK_DIR}/opt/liter/liter_homelab.py"
+printf "%s\n" "${VERSION}" > "${WORK_DIR}/opt/liter/VERSION"
 cp -f "${SCRIPT_DIR}/web/index.html" "${WORK_DIR}/opt/liter/web/index.html"
 cp -f "${SCRIPT_DIR}/liter-homelab.service" "${WORK_DIR}/etc/systemd/system/liter-homelab.service"
 cp -f "${SCRIPT_DIR}/assets/liter-homelab.svg" "${WORK_DIR}/usr/share/icons/hicolor/scalable/apps/liter-homelab.svg"
@@ -35,7 +41,8 @@ chmod 0755 "${WORK_DIR}/DEBIAN" "${WORK_DIR}/opt" "${WORK_DIR}/opt/liter" "${WOR
            "${WORK_DIR}/usr/share/icons/hicolor/scalable" "${WORK_DIR}/usr/share/icons/hicolor/scalable/apps" \
            "${WORK_DIR}/usr/share/applications"
 chmod 0755 "${WORK_DIR}/opt/liter/liter_homelab.py"
-chmod 0644 "${WORK_DIR}/opt/liter/web/index.html" \
+chmod 0644 "${WORK_DIR}/opt/liter/VERSION" \
+           "${WORK_DIR}/opt/liter/web/index.html" \
            "${WORK_DIR}/etc/systemd/system/liter-homelab.service" \
            "${WORK_DIR}/usr/share/icons/hicolor/scalable/apps/liter-homelab.svg" \
            "${WORK_DIR}/usr/share/applications/liter-homelab.desktop"
