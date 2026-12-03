@@ -23,7 +23,7 @@ if (-not (Test-Path $IconPath)) {
 }
 
 Write-Host "Compiling Dashboard ($($SrcFiles.Count) C# files) -> $OutExe (with matching Android icon)..."
-& $Csc /nologo /optimize+ /platform:x64 /target:winexe /win32icon:$IconPath /r:System.Windows.Forms.dll /r:System.Drawing.dll /out:$OutExe $SrcFiles
+& $Csc /nologo /optimize+ /platform:x64 /target:winexe /win32icon:$IconPath /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /out:$OutExe $SrcFiles
 if ($LASTEXITCODE -ne 0) {
     throw "Dashboard compilation failed (exit code $LASTEXITCODE)"
 }

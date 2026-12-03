@@ -46,6 +46,7 @@ namespace LiTerWindows
             { "wordpress",  new ProjectModuleDef { Id = "wordpress",  DisplayName = "WordPress (Apache)",      Hint = "CMS WordPress siap pakai",              Image = "wordpress:latest",       DefaultPort = 8085, ContainerPort = 80 } },
             { "nginx",      new ProjectModuleDef { Id = "nginx",      DisplayName = "Nginx (Web Server)",      Hint = "Static HTML / reverse proxy",           Image = "nginx:alpine",           DefaultPort = 8088, ContainerPort = 80 } },
             { "n8n",        new ProjectModuleDef { Id = "n8n",        DisplayName = "n8n (Automation)",        Hint = "Workflow automation self-hosted",       Image = "n8nio/n8n:latest",       DefaultPort = 5678, ContainerPort = 5678 } },
+            { "openwebui",  new ProjectModuleDef { Id = "openwebui",  DisplayName = "Open WebUI (AI Chat UI)", Hint = "ChatGPT UI lokal -> Ollama Portable",   Image = "ghcr.io/open-webui/open-webui:main", DefaultPort = 3080, ContainerPort = 8080 } },
             { "mariadb",    new ProjectModuleDef { Id = "mariadb",    DisplayName = "MariaDB 11 (Database)",   Hint = "Database SQL ringan (kompatibel MySQL)",Image = "mariadb:11",             DefaultPort = 3307, ContainerPort = 3306, IsDatabase = true } },
             { "mysql",      new ProjectModuleDef { Id = "mysql",      DisplayName = "MySQL 8 (Database)",      Hint = "Server database MySQL 8",               Image = "mysql:8",                DefaultPort = 3306, ContainerPort = 3306, IsDatabase = true } },
             { "postgres",   new ProjectModuleDef { Id = "postgres",   DisplayName = "PostgreSQL 16 (DB)",      Hint = "Database relasional modern",            Image = "postgres:16-alpine",     DefaultPort = 5432, ContainerPort = 5432, IsDatabase = true } },
@@ -112,10 +113,20 @@ namespace LiTerWindows
             {
                 Id = "n8n",
                 Title = "⚡ n8n Automation",
-                Subtitle = "Platform otomasi workflow self-hosted siap jalan di browser.",
+                Subtitle = "Platform otomasi workflow self-hosted (siap sambung ke Ollama Portable).",
                 DefaultProjectName = "n8n-automation",
                 CoreModules = new[] { "n8n" },
-                OptionalModules = new[] { "postgres", "redis" },
+                OptionalModules = new[] { "postgres", "redis", "openwebui" },
+                NeedsSqlDb = false
+            },
+            new TechStackTemplate
+            {
+                Id = "openwebui",
+                Title = "🤖 Open WebUI (AI Chat Lokal)",
+                Subtitle = "Antarmuka web ala ChatGPT yang langsung terhubung ke Ollama Portable (:11434).",
+                DefaultProjectName = "ai-chat",
+                CoreModules = new[] { "openwebui" },
+                OptionalModules = new[] { "n8n", "postgres", "redis" },
                 NeedsSqlDb = false
             },
             new TechStackTemplate
@@ -204,7 +215,7 @@ namespace LiTerWindows
         public bool HasSqlite { get; private set; }
         public bool HasAppFolder { get; private set; }
 
-        public ContainerModalForm(string existingName, string existingYaml, Dictionary<int, string> existingUsedPorts)
+        public ContainerModalForm(string existingName, string existingYaml, Dictionary<int, string> existingUsedPorts, string presetStackId = null)
         {
             usedPorts = existingUsedPorts ?? new Dictionary<int, string>();
             lockFolderName = !string.IsNullOrWhiteSpace(existingName);
@@ -248,7 +259,24 @@ namespace LiTerWindows
                     txtManualName.Text = existingName;
                     txtManualName.ReadOnly = true;
                 }
-                ShowPage("choose");
+                if (!string.IsNullOrWhiteSpace(presetStackId))
+                {
+                    TechStackTemplate matched = null;
+                    foreach (var st in ProjectModuleCatalog.Stacks)
+                    {
+                        if (st.Id.Equals(presetStackId, StringComparison.OrdinalIgnoreCase)) { matched = st; break; }
+                    }
+                    if (matched != null)
+                    {
+                        SelectStackCard(matched);
+                        GoToWizStep2();
+                    }
+                    else ShowPage("choose");
+                }
+                else
+                {
+                    ShowPage("choose");
+                }
             }
         }
 
@@ -1154,6 +1182,11 @@ namespace LiTerWindows
             }
             if (on.Contains("wordpress"))
                 sb.AppendLine("   • WordPress otomatis terhubung ke database di atas saat container menyala.");
+            if (on.Contains("openwebui") || on.Contains("n8n"))
+            {
+                sb.AppendLine("   • Ollama Portable (Windows Host): OLLAMA_BASE_URL=http://host.docker.internal:11434");
+                conn.AppendLine("OLLAMA_BASE_URL=http://host.docker.internal:11434");
+            }
 
             lastConnSnippet = conn.ToString().Trim();
             txtReviewSummary.Text = sb.ToString();
@@ -1583,6 +1616,7 @@ namespace LiTerWindows
                         sb.AppendLine("    restart: unless-stopped");
                         sb.AppendLine("    ports: [\"" + port + ":80\"]");
                         sb.AppendLine("    volumes: [\"./app:/var/www/html\", \"./data:/var/www/data\"]");
+                        sb.AppendLine("    extra_hosts: [\"host.docker.internal:host-gateway\"]");
                         sb.AppendLine("    networks: [app-net]");
                         break;
                     case "sqliteweb":
@@ -1613,6 +1647,7 @@ namespace LiTerWindows
                         sb.AppendLine("    restart: unless-stopped");
                         sb.AppendLine("    ports: [\"" + port + ":3000\"]");
                         sb.AppendLine("    volumes: [\"./app:/app\", \"./data:/data\"]");
+                        sb.AppendLine("    extra_hosts: [\"host.docker.internal:host-gateway\"]");
                         sb.AppendLine("    networks: [app-net]");
                         break;
                     case "python":
@@ -1624,6 +1659,7 @@ namespace LiTerWindows
                         sb.AppendLine("    restart: unless-stopped");
                         sb.AppendLine("    ports: [\"" + port + ":8000\"]");
                         sb.AppendLine("    volumes: [\"./app:/app\", \"./data:/data\"]");
+                        sb.AppendLine("    extra_hosts: [\"host.docker.internal:host-gateway\"]");
                         sb.AppendLine("    networks: [app-net]");
                         break;
                     case "mysql":
@@ -1742,10 +1778,27 @@ namespace LiTerWindows
                         sb.AppendLine("    image: n8nio/n8n:latest");
                         sb.AppendLine("    container_name: " + cname);
                         sb.AppendLine("    restart: unless-stopped");
+                        sb.AppendLine("    environment:");
+                        sb.AppendLine("      OLLAMA_HOST: \"http://host.docker.internal:11434\"");
                         sb.AppendLine("    ports: [\"" + port + ":5678\"]");
                         sb.AppendLine("    volumes: [\"n8n_data:/home/node/.n8n\"]");
+                        sb.AppendLine("    extra_hosts: [\"host.docker.internal:host-gateway\"]");
                         sb.AppendLine("    networks: [app-net]");
                         namedVolumes.Add("n8n_data");
+                        break;
+                    case "openwebui":
+                        sb.AppendLine("  openwebui:");
+                        sb.AppendLine("    image: ghcr.io/open-webui/open-webui:main");
+                        sb.AppendLine("    container_name: " + cname);
+                        sb.AppendLine("    restart: unless-stopped");
+                        sb.AppendLine("    environment:");
+                        sb.AppendLine("      OLLAMA_BASE_URL: \"http://host.docker.internal:11434\"");
+                        sb.AppendLine("      WEBUI_AUTH: \"False\"");
+                        sb.AppendLine("    ports: [\"" + port + ":8080\"]");
+                        sb.AppendLine("    volumes: [\"openwebui_data:/app/backend/data\"]");
+                        sb.AppendLine("    extra_hosts: [\"host.docker.internal:host-gateway\"]");
+                        sb.AppendLine("    networks: [app-net]");
+                        namedVolumes.Add("openwebui_data");
                         break;
                     case "mailpit":
                         sb.AppendLine("  mailpit:");

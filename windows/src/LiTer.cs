@@ -11,17 +11,18 @@ using System.Net.NetworkInformation;
 using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-[assembly: AssemblyVersion("1.0.2.0")]
-[assembly: AssemblyFileVersion("1.0.2.0")]
+[assembly: AssemblyVersion("1.0.3.0")]
+[assembly: AssemblyFileVersion("1.0.3.0")]
 
 namespace LiTerWindows
 {
     internal static class Program
     {
-        internal const string AppVersion = "1.0.2";
+        internal const string AppVersion = "1.0.3";
         internal const string DistroName = "LiTer";
         internal const string TaskName = "LiTer-Docker-Autostart";
         internal const string FallbackAlpineUrl =
@@ -33,6 +34,11 @@ namespace LiTerWindows
         internal static readonly string WslDir = Path.Combine(DataDir, "wsl");
         internal static readonly string ContainersDir = Path.Combine(DataDir, "containers");
         internal static readonly string CacheDir = Path.Combine(DataDir, "cache");
+        internal static readonly string OllamaDir = Path.Combine(DataDir, "ollama");
+        internal static readonly string OllamaExe = Path.Combine(OllamaDir, "ollama.exe");
+        internal static readonly string OllamaModelsDir = Path.Combine(OllamaDir, "models");
+        internal static readonly string OllamaPidFile = Path.Combine(OllamaDir, "ollama.pid");
+        internal static readonly string SettingsIniPath = Path.Combine(DataDir, "liter-settings.ini");
         internal static string ModeLabel { get { return IsPortable ? "Portable" : "Installed (Setup)"; } }
 
         private static bool DetectPortableMode()
@@ -118,7 +124,40 @@ namespace LiTerWindows
             {
                 switch (cmd)
                 {
+                    case "boot":
+                        if (LiTerEngine.IsDistroInstalled()) LiTerEngine.StartDockerEngine();
+                        if (OllamaEngine.IsInstalled() && OllamaEngine.LoadSettings().AutoSyncWithLiTer)
+                        {
+                            string omsg;
+                            OllamaEngine.StartServer(msg => Console.WriteLine(msg), out omsg);
+                        }
+                        return 0;
+                    case "ollama":
+                        string sub = args.Length > 1 ? args[1].Trim().ToLowerInvariant() : "status";
+                        if (sub == "start")
+                        {
+                            string sm;
+                            bool ok = OllamaEngine.StartServer(msg => Console.WriteLine(msg), out sm);
+                            Console.WriteLine(sm);
+                            return ok ? 0 : 1;
+                        }
+                        if (sub == "stop")
+                        {
+                            OllamaEngine.StopServer(msg => Console.WriteLine(msg));
+                            return 0;
+                        }
+                        if (sub == "pull" && args.Length > 2)
+                            return OllamaEngine.PullModel(args[2], msg => Console.WriteLine(msg));
+                        if (sub == "install")
+                        {
+                            OllamaEngine.DownloadAndInstallPortable(null, msg => Console.WriteLine(msg), CancellationToken.None);
+                            return 0;
+                        }
+                        var ost = OllamaEngine.GetStatus();
+                        Console.WriteLine("Installed=" + ost.Installed + " Running=" + ost.Running + " Models=" + ost.ModelCount + " (" + ost.ModelsSizeText + ")");
+                        return 0;
                     case "stop":
+                        OllamaEngine.StopServer(null);
                         return LiTerEngine.StopDistro(null);
                     case "autostart":
                         string mode = args.Length > 1 ? args[1].Trim().ToLowerInvariant() : "";
@@ -147,6 +186,7 @@ namespace LiTerWindows
     {
         private Label lblDistroVal;
         private Label lblDockerVal;
+        private Label lblOllamaVal;
         private Label lblAutostartVal;
         private Label lblDiskVal;
         private Label lblSidebarStatus;
@@ -155,13 +195,39 @@ namespace LiTerWindows
 
         // Sidebar nav
         private ModernButton navDashboard;
+        private ModernButton navOllama;
         private ModernButton navConsole;
         private ModernButton navSettings;
 
         // Pages
         private Panel pageDashboard;
+        private Panel pageOllama;
         private Panel pageConsole;
         private Panel pageSettings;
+
+        // Ollama Portable controls
+        private Label lblOllamaEngineBadge;
+        private Label lblOllamaPathInfo;
+        private Label lblOllamaProgress;
+        private ProgressBar ollamaProgress;
+        private ModernButton btnOllamaStart;
+        private ModernButton btnOllamaStop;
+        private ModernButton btnOllamaInstall;
+        private ModernButton btnOllamaCancelDl;
+        private ModernButton btnOllamaImportZip;
+        private ModernButton btnOllamaCopySys;
+        private ModernButton btnOllamaOpenFolder;
+        private ModernButton btnOllamaOpenWebUi;
+        private CheckBox chkOllamaAutoSync;
+        private CheckBox chkOllamaExpose;
+        private ComboBox cmbOllamaModel;
+        private ModernButton btnOllamaPull;
+        private ModernButton btnOllamaDelModel;
+        private ModernButton btnOllamaChat;
+        private DataGridView gridOllamaModels;
+        private CancellationTokenSource ollamaCts;
+        private bool suppressOllamaOptionEvent;
+        private string lastOllamaGridSig = "";
 
         // Quick & engine controls
         private ModernButton btnStartAll;
@@ -199,7 +265,7 @@ namespace LiTerWindows
         private bool suppressAutostartEvent;
         private bool isInstalled;
         private bool isAutostartOn;
-        private Timer liveStatusTimer;
+        private System.Windows.Forms.Timer liveStatusTimer;
         private string lastGridSignature = "";
         private List<StackInfo> currentStacks = new List<StackInfo>();
         private UpdateInfo latestUpdate;
@@ -220,7 +286,7 @@ namespace LiTerWindows
             Directory.CreateDirectory(Program.ContainersDir);
 
             BuildUi();
-            liveStatusTimer = new Timer { Interval = 7000 };
+            liveStatusTimer = new System.Windows.Forms.Timer { Interval = 7000 };
             liveStatusTimer.Tick += async (s, e) =>
             {
                 if (busy || isRefreshing || !Visible || WindowState == FormWindowState.Minimized) return;
@@ -232,9 +298,22 @@ namespace LiTerWindows
                 NativeUi.ApplyDarkTitleBar(Handle);
                 await RefreshStatusAsync(false);
                 liveStatusTimer.Start();
+                if (OllamaEngine.IsInstalled() && OllamaEngine.LoadSettings().AutoSyncWithLiTer)
+                {
+                    await Task.Run(() =>
+                    {
+                        string sm;
+                        OllamaEngine.StartServer(AppendLog, out sm);
+                    });
+                    await RefreshStatusAsync(true);
+                }
                 await OnCheckUpdateAsync(true);
             };
-            FormClosed += (s, e) => { if (liveStatusTimer != null) liveStatusTimer.Stop(); };
+            FormClosed += (s, e) =>
+            {
+                if (liveStatusTimer != null) liveStatusTimer.Stop();
+                if (ollamaCts != null) ollamaCts.Cancel();
+            };
         }
 
         private void BuildUi()
@@ -276,15 +355,18 @@ namespace LiTerWindows
             navDashboard = MakeNavBtn("▣   Dashboard & Projects", 90, true);
             navDashboard.Click += (s, e) => ShowPage("dashboard");
 
-            navConsole = MakeNavBtn("⌘   Activity Console", 134, false);
+            navOllama = MakeNavBtn("🤖   Local AI (Ollama)", 134, false);
+            navOllama.Click += (s, e) => ShowPage("ollama");
+
+            navConsole = MakeNavBtn("⌘   Activity Console", 178, false);
             navConsole.Click += (s, e) => ShowPage("console");
 
-            navSettings = MakeNavBtn("⚙   Settings & WSL2", 178, false);
+            navSettings = MakeNavBtn("⚙   Settings & WSL2", 222, false);
             navSettings.Click += (s, e) => ShowPage("settings");
 
             btnUpdateSidebar = MakeModernBtn("⬆  Update Tersedia", Color.FromArgb(24, 62, 36), Color.FromArgb(34, 86, 52), Theme.AccentGreen, 220, 32);
             btnUpdateSidebar.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
-            btnUpdateSidebar.Location = new Point(14, 228);
+            btnUpdateSidebar.Location = new Point(14, 268);
             btnUpdateSidebar.Visible = false;
             btnUpdateSidebar.Click += async (s, e) => await OnCheckUpdateAsync(false);
 
@@ -340,7 +422,7 @@ namespace LiTerWindows
             };
 
             engineCard.Controls.AddRange(new Control[] { lblSidebarStatus, btnStartAll, btnOpenTerminal, btnStopVm, chkSidebarAutostart });
-            sidebar.Controls.AddRange(new Control[] { lblBrand, lblTag, navDashboard, navConsole, navSettings, btnUpdateSidebar, engineCard });
+            sidebar.Controls.AddRange(new Control[] { lblBrand, lblTag, navDashboard, navOllama, navConsole, navSettings, btnUpdateSidebar, engineCard });
 
             // 2. Right Main Content Container
             var contentHost = new Panel
@@ -392,8 +474,9 @@ namespace LiTerWindows
             topBar.Controls.Add(lblPageHeading);
             topBar.Controls.Add(topRightFlow);
 
-            // Build the 3 pages
+            // Build the 4 pages
             pageDashboard = BuildDashboardPage();
+            pageOllama = BuildOllamaPage();
             pageConsole = BuildConsolePage();
             pageSettings = BuildSettingsPage();
 
@@ -405,6 +488,7 @@ namespace LiTerWindows
             };
             pagesContainer.Controls.Add(pageSettings);
             pagesContainer.Controls.Add(pageConsole);
+            pagesContainer.Controls.Add(pageOllama);
             pagesContainer.Controls.Add(pageDashboard);
 
             contentHost.Controls.Add(pagesContainer);
@@ -422,21 +506,22 @@ namespace LiTerWindows
         {
             var page = new Panel { Dock = DockStyle.Fill, BackColor = Theme.BgWindow };
 
-            // 1. 4 Stat Cards with colored top accent strips
+            // 1. 5 Stat Cards with colored top accent strips
             var statGrid = new TableLayoutPanel
             {
                 Dock = DockStyle.Top,
                 Height = 86,
-                ColumnCount = 4,
+                ColumnCount = 5,
                 RowCount = 1,
                 BackColor = Theme.BgWindow
             };
-            for (int i = 0; i < 4; i++) statGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
+            for (int i = 0; i < 5; i++) statGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 20f));
 
             statGrid.Controls.Add(MakeStatCard("WSL2 DISTRO", Theme.AccentGreen, out lblDistroVal), 0, 0);
             statGrid.Controls.Add(MakeStatCard("DOCKER ENGINE", Theme.AccentBlue, out lblDockerVal), 1, 0);
-            statGrid.Controls.Add(MakeStatCard("AUTOSTART", Theme.AccentPurple, out lblAutostartVal), 2, 0);
-            statGrid.Controls.Add(MakeStatCard("DISK (VHDX)", Theme.AccentAmber, out lblDiskVal), 3, 0);
+            statGrid.Controls.Add(MakeStatCard("OLLAMA AI", Theme.AccentGreen, out lblOllamaVal), 2, 0);
+            statGrid.Controls.Add(MakeStatCard("AUTOSTART", Theme.AccentPurple, out lblAutostartVal), 3, 0);
+            statGrid.Controls.Add(MakeStatCard("DISK (VHDX)", Theme.AccentAmber, out lblDiskVal), 4, 0);
 
             // 2. Projects / Container Manager Rounded Card (separate title row & toolbar row so text NEVER overlaps)
             var projectsCard = new RoundedPanel
@@ -547,6 +632,277 @@ namespace LiTerWindows
             page.Controls.Add(wrapProjects);
             page.Controls.Add(miniLogCard);
             page.Controls.Add(statGrid);
+            return page;
+        }
+
+        private Panel BuildOllamaPage()
+        {
+            var page = new Panel { Dock = DockStyle.Fill, BackColor = Theme.BgWindow };
+            var cfg = OllamaEngine.LoadSettings();
+
+            var cardEngine = new RoundedPanel
+            {
+                Dock = DockStyle.Top,
+                Height = 250,
+                FillColor = Theme.BgCard,
+                BorderColor = Theme.BorderSubtle,
+                TopAccentColor = Theme.AccentGreen,
+                Padding = new Padding(18, 14, 18, 14)
+            };
+
+            var hdrRow = new Panel { Dock = DockStyle.Top, Height = 28, BackColor = Theme.BgCard };
+            var lblTitle = new Label
+            {
+                Text = "Full Portable Local AI — Ollama Engine (Windows GPU/CPU)",
+                UseMnemonic = false,
+                Font = new Font("Segoe UI", 11f, FontStyle.Bold),
+                ForeColor = Theme.TextPrimary,
+                AutoSize = true,
+                Location = new Point(0, 2)
+            };
+            lblOllamaEngineBadge = new Label
+            {
+                Text = "Checking...",
+                UseMnemonic = false,
+                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+                ForeColor = Theme.TextMuted,
+                AutoSize = true,
+                Dock = DockStyle.Right,
+                TextAlign = ContentAlignment.MiddleRight
+            };
+            hdrRow.Controls.Add(lblTitle);
+            hdrRow.Controls.Add(lblOllamaEngineBadge);
+
+            lblOllamaPathInfo = new Label
+            {
+                Text = "Folder Portable : " + Program.OllamaDir +
+                       "\nModels Folder   : " + Program.OllamaModelsDir +
+                       "\nAPI Lokal / LAN : http://localhost:11434  |  Dari Container Docker: http://host.docker.internal:11434",
+                UseMnemonic = false,
+                ForeColor = Theme.TextMuted,
+                Font = new Font("Consolas", 8.6f),
+                Location = new Point(18, 44),
+                AutoSize = true
+            };
+
+            suppressOllamaOptionEvent = true;
+            chkOllamaAutoSync = new CheckBox
+            {
+                Text = "Ikut aktif otomatis saat LiTer dibuka / Start All, & mati 0 MB saat Stop All",
+                UseMnemonic = false,
+                ForeColor = Theme.TextPrimary,
+                BackColor = Theme.BgCard,
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                Location = new Point(18, 102),
+                AutoSize = true,
+                Checked = cfg.AutoSyncWithLiTer,
+                Cursor = Cursors.Hand
+            };
+            chkOllamaExpose = new CheckBox
+            {
+                Text = "Expose ke Container Docker & LAN (OLLAMA_HOST=0.0.0.0:11434)",
+                UseMnemonic = false,
+                ForeColor = Theme.TextMuted,
+                BackColor = Theme.BgCard,
+                Font = new Font("Segoe UI", 8.8f),
+                Location = new Point(18, 126),
+                AutoSize = true,
+                Checked = cfg.ExposeNetwork,
+                Cursor = Cursors.Hand
+            };
+            suppressOllamaOptionEvent = false;
+
+            chkOllamaAutoSync.CheckedChanged += (s, e) => SaveOllamaSettingsFromUi();
+            chkOllamaExpose.CheckedChanged += (s, e) => SaveOllamaSettingsFromUi();
+
+            var btnRow = new FlowLayoutPanel
+            {
+                Location = new Point(18, 154),
+                Size = new Size(850, 40),
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                BackColor = Theme.BgCard
+            };
+
+            btnOllamaStart = MakeModernBtn("▶  Start Ollama", Theme.AccentGreenBg, Color.FromArgb(46, 160, 67), Color.White, 130, 34);
+            btnOllamaStart.BorderColor = Color.Transparent;
+            btnOllamaStart.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
+            btnOllamaStart.Margin = new Padding(0, 0, 8, 0);
+            btnOllamaStart.Click += async (s, e) => await OnOllamaStartAsync();
+
+            btnOllamaStop = MakeModernBtn("⏹  Stop (0 MB)", Color.FromArgb(52, 36, 22), Color.FromArgb(72, 48, 28), Theme.AccentAmber, 125, 34);
+            btnOllamaStop.Margin = new Padding(0, 0, 8, 0);
+            btnOllamaStop.Click += async (s, e) => await OnOllamaStopAsync();
+
+            btnOllamaInstall = MakeModernBtn("⬇  Download Portable", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentBlue, 168, 34);
+            btnOllamaInstall.Margin = new Padding(0, 0, 8, 0);
+            btnOllamaInstall.Click += async (s, e) => await OnOllamaDownloadInstallAsync();
+
+            btnOllamaCancelDl = MakeModernBtn("✕ Batal", Color.FromArgb(62, 26, 34), Color.FromArgb(88, 36, 46), Theme.AccentRed, 80, 34);
+            btnOllamaCancelDl.Margin = new Padding(0, 0, 8, 0);
+            btnOllamaCancelDl.Visible = false;
+            btnOllamaCancelDl.Click += (s, e) => { if (ollamaCts != null) ollamaCts.Cancel(); };
+
+            btnOllamaImportZip = MakeModernBtn("📦 Import ZIP", Theme.BtnSurface, Theme.BgCardHover, Theme.TextPrimary, 118, 34);
+            btnOllamaImportZip.Margin = new Padding(0, 0, 8, 0);
+            btnOllamaImportZip.Click += async (s, e) => await OnOllamaImportZipAsync();
+
+            btnOllamaCopySys = MakeModernBtn("📋 Salin Sistem", Theme.BtnSurface, Theme.BgCardHover, Theme.TextMuted, 126, 34);
+            btnOllamaCopySys.Margin = new Padding(0, 0, 8, 0);
+            btnOllamaCopySys.Visible = OllamaEngine.FindSystemOllamaDir() != null;
+            btnOllamaCopySys.Click += async (s, e) => await OnOllamaCopySystemAsync();
+
+            btnOllamaOpenFolder = MakeModernBtn("📂 Folder", Theme.BtnSurface, Theme.BgCardHover, Theme.TextPrimary, 96, 34);
+            btnOllamaOpenFolder.Click += (s, e) =>
+            {
+                Directory.CreateDirectory(Program.OllamaDir);
+                Process.Start("explorer.exe", "\"" + Program.OllamaDir + "\"");
+            };
+
+            btnRow.Controls.AddRange(new Control[] {
+                btnOllamaStart, btnOllamaStop, btnOllamaInstall, btnOllamaCancelDl, btnOllamaImportZip, btnOllamaCopySys, btnOllamaOpenFolder
+            });
+
+            ollamaProgress = new ProgressBar
+            {
+                Location = new Point(18, 202),
+                Size = new Size(520, 10),
+                Style = ProgressBarStyle.Continuous,
+                Visible = false
+            };
+
+            lblOllamaProgress = new Label
+            {
+                Text = "Tips: seluruh biner ollama.exe + lib GPU + folder models/ ikut pindah ke mana pun LiTer dibuka.",
+                UseMnemonic = false,
+                ForeColor = Theme.TextMuted,
+                Font = new Font("Segoe UI", 8.5f),
+                Location = new Point(18, 218),
+                AutoSize = true
+            };
+
+            cardEngine.Controls.AddRange(new Control[] {
+                hdrRow, lblOllamaPathInfo, chkOllamaAutoSync, chkOllamaExpose, btnRow, ollamaProgress, lblOllamaProgress
+            });
+
+            var spacer = new Panel { Dock = DockStyle.Top, Height = 12, BackColor = Theme.BgWindow };
+
+            var cardModels = new RoundedPanel
+            {
+                Dock = DockStyle.Fill,
+                FillColor = Theme.BgCard,
+                BorderColor = Theme.BorderSubtle,
+                Padding = new Padding(16, 12, 16, 14)
+            };
+
+            var mHdr = new Panel { Dock = DockStyle.Top, Height = 28, BackColor = Theme.BgCard };
+            var lblModels = new Label
+            {
+                Text = "PORTABLE MODELS (Tersimpan di ollama\\models\\)",
+                UseMnemonic = false,
+                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+                ForeColor = Theme.TextPrimary,
+                AutoSize = true,
+                Location = new Point(0, 2)
+            };
+            mHdr.Controls.Add(lblModels);
+
+            var mBar = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                Height = 42,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                BackColor = Theme.BgCard,
+                Padding = new Padding(0, 4, 0, 6)
+            };
+
+            cmbOllamaModel = new ComboBox
+            {
+                Width = 225,
+                BackColor = Theme.BgInput,
+                ForeColor = Theme.TextPrimary,
+                Font = new Font("Consolas", 9.5f),
+                FlatStyle = FlatStyle.Flat,
+                DropDownStyle = ComboBoxStyle.DropDown,
+                Margin = new Padding(0, 2, 8, 0)
+            };
+            cmbOllamaModel.Items.AddRange(new object[] {
+                "qwen2.5-coder:1.5b",
+                "llama3.2:3b",
+                "qwen2.5:3b",
+                "gemma2:2b",
+                "deepseek-r1:1.5b",
+                "nomic-embed-text"
+            });
+            cmbOllamaModel.SelectedIndex = 0;
+
+            btnOllamaPull = MakeModernBtn("⬇ Pull Model", Theme.AccentGreenBg, Color.FromArgb(46, 160, 67), Color.White, 118, 32);
+            btnOllamaPull.BorderColor = Color.Transparent;
+            btnOllamaPull.Margin = new Padding(0, 0, 8, 0);
+            btnOllamaPull.Click += async (s, e) => await OnOllamaPullModelAsync();
+
+            btnOllamaChat = MakeModernBtn("💬 Test Chat CLI", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentGreen, 134, 32);
+            btnOllamaChat.Margin = new Padding(0, 0, 8, 0);
+            btnOllamaChat.Click += (s, e) => OnOllamaChatCli();
+
+            btnOllamaDelModel = MakeModernBtn("🗑 Hapus Model", Color.FromArgb(58, 26, 34), Color.FromArgb(80, 34, 44), Theme.AccentRed, 130, 32);
+            btnOllamaDelModel.Margin = new Padding(0, 0, 8, 0);
+            btnOllamaDelModel.Click += async (s, e) => await OnOllamaDeleteModelAsync();
+
+            btnOllamaOpenWebUi = MakeModernBtn("🚀 Buat Open WebUI (Chat UI)", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentPurple, 210, 32);
+            btnOllamaOpenWebUi.Click += async (s, e) => await OnAddStackWithPresetAsync("openwebui");
+
+            mBar.Controls.AddRange(new Control[] { cmbOllamaModel, btnOllamaPull, btnOllamaChat, btnOllamaDelModel, btnOllamaOpenWebUi });
+
+            gridOllamaModels = new DataGridView
+            {
+                Dock = DockStyle.Fill,
+                BackgroundColor = Theme.BgInput,
+                BorderStyle = BorderStyle.None,
+                CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal,
+                GridColor = Color.FromArgb(30, 33, 44),
+                EnableHeadersVisualStyles = false,
+                ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None,
+                ColumnHeadersHeight = 32,
+                ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing,
+                RowHeadersVisible = false,
+                AllowUserToAddRows = false,
+                AllowUserToDeleteRows = false,
+                AllowUserToResizeRows = false,
+                ReadOnly = true,
+                MultiSelect = false,
+                SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+                AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
+                RowTemplate = { Height = 34 }
+            };
+            gridOllamaModels.ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle
+            {
+                BackColor = Color.FromArgb(20, 22, 30),
+                ForeColor = Theme.TextMuted,
+                Font = new Font("Segoe UI", 8.2f, FontStyle.Bold),
+                Padding = new Padding(8, 0, 8, 0)
+            };
+            gridOllamaModels.DefaultCellStyle = new DataGridViewCellStyle
+            {
+                BackColor = Theme.BgInput,
+                ForeColor = Theme.TextPrimary,
+                Font = new Font("Consolas", 9.2f),
+                SelectionBackColor = Color.FromArgb(36, 42, 58),
+                SelectionForeColor = Color.White,
+                Padding = new Padding(8, 0, 8, 0)
+            };
+            gridOllamaModels.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "MODEL NAME", FillWeight = 52 });
+            gridOllamaModels.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "SIZE", FillWeight = 22 });
+            gridOllamaModels.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "MEMORY STATUS", FillWeight = 26 });
+
+            cardModels.Controls.Add(gridOllamaModels);
+            cardModels.Controls.Add(mBar);
+            cardModels.Controls.Add(mHdr);
+
+            page.Controls.Add(cardModels);
+            page.Controls.Add(spacer);
+            page.Controls.Add(cardEngine);
             return page;
         }
 
@@ -854,21 +1210,25 @@ namespace LiTerWindows
         private void ShowPage(string key)
         {
             pageDashboard.Visible = key == "dashboard";
+            pageOllama.Visible = key == "ollama";
             pageConsole.Visible = key == "console";
             pageSettings.Visible = key == "settings";
 
             navDashboard.IsNavActive = key == "dashboard";
+            navOllama.IsNavActive = key == "ollama";
             navConsole.IsNavActive = key == "console";
             navSettings.IsNavActive = key == "settings";
 
             if (navDashboard != null)
             {
                 navDashboard.Font = new Font("Segoe UI", 9.2f, navDashboard.IsNavActive ? FontStyle.Bold : FontStyle.Regular);
+                navOllama.Font = new Font("Segoe UI", 9.2f, navOllama.IsNavActive ? FontStyle.Bold : FontStyle.Regular);
                 navConsole.Font = new Font("Segoe UI", 9.2f, navConsole.IsNavActive ? FontStyle.Bold : FontStyle.Regular);
                 navSettings.Font = new Font("Segoe UI", 9.2f, navSettings.IsNavActive ? FontStyle.Bold : FontStyle.Regular);
             }
 
             navDashboard.Invalidate();
+            navOllama.Invalidate();
             navConsole.Invalidate();
             navSettings.Invalidate();
         }
@@ -905,6 +1265,19 @@ namespace LiTerWindows
             btnStackStop.Enabled = !state && isInstalled;
             btnStackBrowser.Enabled = !state;
             btnStackDelete.Enabled = !state;
+            if (btnOllamaStart != null)
+            {
+                bool olInst = OllamaEngine.IsInstalled();
+                btnOllamaStart.Enabled = !state && olInst;
+                btnOllamaStop.Enabled = !state && olInst;
+                btnOllamaInstall.Enabled = !state;
+                btnOllamaImportZip.Enabled = !state;
+                btnOllamaCopySys.Enabled = !state;
+                btnOllamaPull.Enabled = !state && olInst;
+                btnOllamaDelModel.Enabled = !state && olInst;
+                btnOllamaChat.Enabled = !state && olInst;
+                btnOllamaOpenWebUi.Enabled = !state;
+            }
             Cursor = state ? Cursors.WaitCursor : Cursors.Default;
         }
 
@@ -918,6 +1291,8 @@ namespace LiTerWindows
                 string runningPsLines = null;
                 var info = await Task.Run(() => LiTerEngine.GetStatus(!silent, out runningPsLines));
                 var stacks = await Task.Run(() => LiTerEngine.ListStacks(info.DistroInstalled && info.DockerRunning, runningPsLines));
+                var olStatus = await Task.Run(() => OllamaEngine.GetStatus());
+                var olModels = await Task.Run(() => OllamaEngine.ListModels(olStatus.Running));
                 isInstalled = info.DistroInstalled;
                 isAutostartOn = info.AutostartEnabled;
 
@@ -928,6 +1303,17 @@ namespace LiTerWindows
                     ? "—"
                     : (info.DockerRunning ? "Running" : "Idle (Auto)");
                 lblDockerVal.ForeColor = info.DockerRunning ? Theme.AccentGreen : Theme.TextMuted;
+
+                if (lblOllamaVal != null)
+                {
+                    lblOllamaVal.Text = !olStatus.Installed
+                        ? "Not Installed"
+                        : (olStatus.Running ? "Running :11434" : "Stopped (0 MB)");
+                    lblOllamaVal.ForeColor = !olStatus.Installed
+                        ? Theme.TextMuted
+                        : (olStatus.Running ? Theme.AccentGreen : Theme.AccentAmber);
+                }
+                RenderOllamaPanel(olStatus, olModels);
 
                 lblSidebarStatus.Text = !info.DistroInstalled
                     ? "○ Not Installed"
@@ -1037,10 +1423,15 @@ namespace LiTerWindows
             return gridStacks.SelectedRows[0].Tag as StackInfo;
         }
 
-        private async Task OnAddStackAsync()
+        private Task OnAddStackAsync()
+        {
+            return OnAddStackWithPresetAsync(null);
+        }
+
+        private async Task OnAddStackWithPresetAsync(string presetStackId)
         {
             var usedPorts = LiTerEngine.GetUsedPortsByStacks(null);
-            using (var modal = new ContainerModalForm(null, null, usedPorts))
+            using (var modal = new ContainerModalForm(null, null, usedPorts, presetStackId))
             {
                 if (modal.ShowDialog(this) != DialogResult.OK) return;
                 if (modal.BuildAlreadyCompleted)
@@ -1253,6 +1644,17 @@ namespace LiTerWindows
             {
                 string msg = await Task.Run(() => LiTerEngine.StartDockerEngine());
                 AppendLog(msg);
+
+                if (OllamaEngine.IsInstalled() && OllamaEngine.LoadSettings().AutoSyncWithLiTer)
+                {
+                    string omsg = await Task.Run(() =>
+                    {
+                        string sm;
+                        OllamaEngine.StartServer(AppendLog, out sm);
+                        return sm;
+                    });
+                    AppendLog(omsg);
+                }
             }
             catch (Exception ex)
             {
@@ -1368,16 +1770,315 @@ namespace LiTerWindows
         private async Task OnStopVmAsync()
         {
             SetBusy(true);
-            AppendLog("Menghentikan VM LiTer (wsl --terminate LiTer)...");
+            AppendLog("Menghentikan seluruh layanan LiTer (Docker + Ollama -> 0 MB RAM)...");
             try
             {
-                await Task.Run(() => LiTerEngine.StopDistro(AppendLog));
+                await Task.Run(() =>
+                {
+                    OllamaEngine.StopServer(AppendLog);
+                    LiTerEngine.StopDistro(AppendLog);
+                });
             }
             finally
             {
                 SetBusy(false);
             }
             await RefreshStatusAsync();
+        }
+
+        private void RenderOllamaPanel(OllamaStatus st, List<OllamaModelInfo> models)
+        {
+            if (lblOllamaEngineBadge == null) return;
+            if (!st.Installed)
+            {
+                lblOllamaEngineBadge.Text = "○ Belum Terpasang";
+                lblOllamaEngineBadge.ForeColor = Theme.TextMuted;
+            }
+            else if (st.Running)
+            {
+                string v = string.IsNullOrEmpty(st.Version) ? "" : " v" + st.Version;
+                lblOllamaEngineBadge.Text = "● Running" + v + " (:11434) | " + st.ModelCount + " model (" + st.ModelsSizeText + ")";
+                lblOllamaEngineBadge.ForeColor = Theme.AccentGreen;
+            }
+            else
+            {
+                lblOllamaEngineBadge.Text = "○ Stopped (0 MB RAM) | " + st.ModelCount + " model (" + st.ModelsSizeText + ")";
+                lblOllamaEngineBadge.ForeColor = Theme.AccentAmber;
+            }
+
+            if (!busy)
+            {
+                btnOllamaStart.Enabled = st.Installed && !st.Running;
+                btnOllamaStop.Enabled = st.Installed && st.Running;
+                btnOllamaPull.Enabled = st.Installed;
+                btnOllamaDelModel.Enabled = st.Installed;
+                btnOllamaChat.Enabled = st.Installed;
+            }
+            btnOllamaInstall.Text = st.Installed ? "↻  Update Portable" : "⬇  Download Portable";
+            btnOllamaInstall.FitText(26);
+
+            var sig = new StringBuilder();
+            foreach (var m in models)
+                sig.Append(m.Name).Append('|').Append(m.SizeText).Append('|').Append(m.IsLoaded).Append(';');
+            string curSig = sig.ToString();
+            if (curSig == lastOllamaGridSig) return;
+            lastOllamaGridSig = curSig;
+
+            gridOllamaModels.Rows.Clear();
+            foreach (var m in models)
+            {
+                int rowIdx = gridOllamaModels.Rows.Add(
+                    m.Name,
+                    m.SizeText,
+                    m.IsLoaded ? "● Loaded in RAM/VRAM" : "○ Ready on Disk (0 MB)"
+                );
+                gridOllamaModels.Rows[rowIdx].Cells[2].Style.ForeColor = m.IsLoaded ? Theme.AccentGreen : Theme.TextMuted;
+            }
+        }
+
+        private void SaveOllamaSettingsFromUi()
+        {
+            if (suppressOllamaOptionEvent) return;
+            var cfg = OllamaEngine.LoadSettings();
+            cfg.AutoSyncWithLiTer = chkOllamaAutoSync.Checked;
+            cfg.ExposeNetwork = chkOllamaExpose.Checked;
+            OllamaEngine.SaveSettings(cfg);
+            AppendLog("Pengaturan Ollama Portable disimpan (AutoSync=" + (cfg.AutoSyncWithLiTer ? "ON" : "OFF") + ", Expose=" + (cfg.ExposeNetwork ? "0.0.0.0:11434" : "127.0.0.1:11434") + ").");
+        }
+
+        private async Task OnOllamaStartAsync()
+        {
+            SetBusy(true);
+            try
+            {
+                await Task.Run(() =>
+                {
+                    string msg;
+                    OllamaEngine.StartServer(AppendLog, out msg);
+                });
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+            await RefreshStatusAsync();
+        }
+
+        private async Task OnOllamaStopAsync()
+        {
+            SetBusy(true);
+            try
+            {
+                await Task.Run(() => OllamaEngine.StopServer(AppendLog));
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+            await RefreshStatusAsync();
+        }
+
+        private async Task OnOllamaDownloadInstallAsync()
+        {
+            var r = MessageBox.Show(
+                "Unduh paket resmi Ollama Portable Windows (~1.7 GB ZIP) dan ekstrak ke:\n" +
+                Program.OllamaDir + "\n\nSemua runtime GPU/CPU + model tersimpan mandiri agar ikut pindah bersama LiTer. Lanjutkan?",
+                "Install Ollama Full Portable",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question);
+            if (r != DialogResult.Yes) return;
+
+            SetBusy(true);
+            btnOllamaCancelDl.Visible = true;
+            btnOllamaCancelDl.Enabled = true;
+            ollamaProgress.Visible = true;
+            ollamaProgress.Value = 0;
+            ollamaCts = new CancellationTokenSource();
+
+            Action<int, string> onProg = (pct, text) =>
+            {
+                if (IsDisposed) return;
+                BeginInvoke(new Action(() =>
+                {
+                    ollamaProgress.Value = Math.Max(0, Math.Min(100, pct));
+                    lblOllamaProgress.Text = text;
+                }));
+            };
+
+            try
+            {
+                await Task.Run(() => OllamaEngine.DownloadAndInstallPortable(onProg, AppendLog, ollamaCts.Token));
+                if (chkOllamaAutoSync.Checked)
+                {
+                    await Task.Run(() =>
+                    {
+                        string sm;
+                        OllamaEngine.StartServer(AppendLog, out sm);
+                    });
+                }
+                lblOllamaProgress.Text = "✓ Ollama Portable terpasang di " + Program.OllamaDir;
+            }
+            catch (OperationCanceledException)
+            {
+                AppendLog("Unduhan Ollama Portable dibatalkan.");
+                lblOllamaProgress.Text = "Unduhan dibatalkan.";
+            }
+            catch (Exception ex)
+            {
+                AppendLog("ERROR Install Ollama: " + ex.Message);
+                lblOllamaProgress.Text = "Gagal: " + ex.Message;
+                MessageBox.Show("Gagal mengunduh Ollama Portable:\n" + ex.Message, "Install Ollama", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                btnOllamaCancelDl.Visible = false;
+                if (ollamaCts != null) { ollamaCts.Dispose(); ollamaCts = null; }
+                SetBusy(false);
+            }
+            await RefreshStatusAsync();
+        }
+
+        private async Task OnOllamaImportZipAsync()
+        {
+            using (var ofd = new OpenFileDialog())
+            {
+                ofd.Title = "Pilih ollama-windows-amd64.zip";
+                ofd.Filter = "Ollama Windows Portable ZIP (*.zip)|*.zip|All files (*.*)|*.*";
+                if (ofd.ShowDialog(this) != DialogResult.OK) return;
+
+                SetBusy(true);
+                ollamaProgress.Visible = true;
+                ollamaProgress.Value = 0;
+                Action<int, string> onProg = (pct, text) =>
+                {
+                    if (IsDisposed) return;
+                    BeginInvoke(new Action(() =>
+                    {
+                        ollamaProgress.Value = Math.Max(0, Math.Min(100, pct));
+                        lblOllamaProgress.Text = text;
+                    }));
+                };
+                try
+                {
+                    await Task.Run(() => OllamaEngine.InstallFromLocalZip(ofd.FileName, onProg, AppendLog));
+                    lblOllamaProgress.Text = "✓ Ollama Portable berhasil diimpor dari ZIP lokal.";
+                }
+                catch (Exception ex)
+                {
+                    AppendLog("ERROR Import ZIP Ollama: " + ex.Message);
+                    MessageBox.Show(ex.Message, "Import ZIP Ollama", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+                finally
+                {
+                    SetBusy(false);
+                }
+            }
+            await RefreshStatusAsync();
+        }
+
+        private async Task OnOllamaCopySystemAsync()
+        {
+            string sysDir = OllamaEngine.FindSystemOllamaDir();
+            if (string.IsNullOrEmpty(sysDir))
+            {
+                MessageBox.Show("Instalasi Ollama sistem tidak ditemukan.", "Salin Ollama", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            SetBusy(true);
+            ollamaProgress.Visible = true;
+            ollamaProgress.Value = 0;
+            Action<int, string> onProg = (pct, text) =>
+            {
+                if (IsDisposed) return;
+                BeginInvoke(new Action(() =>
+                {
+                    ollamaProgress.Value = Math.Max(0, Math.Min(100, pct));
+                    lblOllamaProgress.Text = text;
+                }));
+            };
+            try
+            {
+                await Task.Run(() => OllamaEngine.CopyFromSystemOllama(sysDir, onProg, AppendLog));
+                lblOllamaProgress.Text = "✓ Runtime Ollama sistem berhasil disalin ke folder portable.";
+            }
+            catch (Exception ex)
+            {
+                AppendLog("ERROR Salin Ollama: " + ex.Message);
+                MessageBox.Show(ex.Message, "Salin Ollama", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+            await RefreshStatusAsync();
+        }
+
+        private async Task OnOllamaPullModelAsync()
+        {
+            string model = (cmbOllamaModel.Text ?? "").Trim();
+            if (string.IsNullOrEmpty(model))
+            {
+                MessageBox.Show("Ketik atau pilih nama model terlebih dahulu (mis. qwen2.5-coder:1.5b).", "Pull Model", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            SetBusy(true);
+            lblOllamaProgress.Text = "⏳ Mengunduh model '" + model + "' (lihat Activity Console untuk detail)...";
+            try
+            {
+                int rc = await Task.Run(() => OllamaEngine.PullModel(model, AppendLog));
+                lblOllamaProgress.Text = rc == 0
+                    ? "✓ Model '" + model + "' siap digunakan!"
+                    : "⚠ Pull model selesai dengan kode " + rc;
+            }
+            catch (Exception ex)
+            {
+                AppendLog("ERROR pull model: " + ex.Message);
+                lblOllamaProgress.Text = "Gagal: " + ex.Message;
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+            await RefreshStatusAsync();
+        }
+
+        private async Task OnOllamaDeleteModelAsync()
+        {
+            string model = gridOllamaModels.SelectedRows.Count > 0
+                ? Convert.ToString(gridOllamaModels.SelectedRows[0].Cells[0].Value)
+                : (cmbOllamaModel.Text ?? "").Trim();
+            if (string.IsNullOrEmpty(model))
+            {
+                MessageBox.Show("Pilih model di tabel atau ketik nama model yang ingin dihapus.", "Hapus Model", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            var r = MessageBox.Show("Hapus model portable '" + model + "' dari disk?", "Konfirmasi Hapus Model", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+            if (r != DialogResult.Yes) return;
+
+            SetBusy(true);
+            try
+            {
+                await Task.Run(() => OllamaEngine.DeleteModel(model, AppendLog));
+            }
+            catch (Exception ex)
+            {
+                AppendLog("ERROR hapus model: " + ex.Message);
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+            await RefreshStatusAsync();
+        }
+
+        private void OnOllamaChatCli()
+        {
+            string model = gridOllamaModels.SelectedRows.Count > 0
+                ? Convert.ToString(gridOllamaModels.SelectedRows[0].Cells[0].Value)
+                : (cmbOllamaModel.Text ?? "").Trim();
+            if (string.IsNullOrEmpty(model)) model = "llama3.2:3b";
+            AppendLog("Membuka terminal Chat Ollama untuk model '" + model + "'...");
+            OllamaEngine.OpenChatTerminal(model);
         }
 
         private async Task OnPruneDockerAsync()
@@ -1971,18 +2672,41 @@ namespace LiTerWindows
 
         private static string EnsureDockerReady(int maxWaitSeconds)
         {
-            // Self-heal existing installs whose liter-boot.sh lacked PATH / --userland-proxy-path or used BusyBox `pgrep -x dockerd`
-            string repairCmd =
-                "if ! grep -q 'docker info' /usr/local/bin/liter-boot.sh 2>/dev/null; then " +
-                "printf '%s\\n' '#!/bin/sh' 'export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' 'mkdir -p /var/log /run' 'if ! docker info >/dev/null 2>&1 && ! pgrep -f /usr/bin/dockerd >/dev/null 2>&1; then' '    nohup /usr/bin/dockerd --userland-proxy-path=/usr/bin/docker-proxy >/var/log/dockerd.log 2>&1 </dev/null &' 'fi' > /usr/local/bin/liter-boot.sh && chmod 755 /usr/local/bin/liter-boot.sh; " +
-                "fi; " +
-                "if ! grep -q 'liter-keepalive.pid' /usr/local/bin/liter-keepalive 2>/dev/null; then " +
-                "printf '%s\\n' '#!/bin/sh' 'export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' 'echo $$ > /var/run/liter-keepalive.pid' '/usr/local/bin/liter-boot.sh' 'exec sleep infinity' > /usr/local/bin/liter-keepalive && chmod 755 /usr/local/bin/liter-keepalive; " +
-                "fi; " +
-                "/usr/local/bin/liter-boot.sh";
-            RunProcessCapture("wsl.exe", "-d " + Program.DistroName + " -- /bin/sh -c \"" + repairCmd + "\"");
+            // Self-heal existing installs via stdin (no outer shell quoting) so dockerd passes --host-gateway-ip dynamically
+            const string repairScript = @"#!/bin/sh
+if ! grep -q -- '--host-gateway-ip=\$WIN_GW' /usr/local/bin/liter-boot.sh 2>/dev/null; then
+cat > /usr/local/bin/liter-boot.sh <<'EOF'
+#!/bin/sh
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+mkdir -p /var/log /run
+WIN_GW=$(ip route 2>/dev/null | awk '/default/{print $3; exit}')
+GW_FLAG=""""
+[ -n ""$WIN_GW"" ] && GW_FLAG=""--host-gateway-ip=$WIN_GW""
+if ! docker info >/dev/null 2>&1 && ! pgrep -f /usr/bin/dockerd >/dev/null 2>&1; then
+    nohup /usr/bin/dockerd --userland-proxy-path=/usr/bin/docker-proxy $GW_FLAG >/var/log/dockerd.log 2>&1 </dev/null &
+fi
+EOF
+chmod 755 /usr/local/bin/liter-boot.sh
+if pgrep -f /usr/bin/dockerd >/dev/null 2>&1 && ! ps -ef 2>/dev/null | grep -F '/usr/bin/dockerd' | grep -q 'host-gateway-ip'; then
+    p=$(pidof dockerd 2>/dev/null || true)
+    [ -n ""$p"" ] && kill -TERM $p 2>/dev/null && sleep 2
+fi
+fi
+if ! grep -q 'sleep infinity </dev/null' /usr/local/bin/liter-keepalive 2>/dev/null; then
+cat > /usr/local/bin/liter-keepalive <<'EOF'
+#!/bin/sh
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+echo $$ > /var/run/liter-keepalive.pid
+/usr/local/bin/liter-boot.sh
+exec sleep infinity </dev/null >/dev/null 2>&1
+EOF
+chmod 755 /usr/local/bin/liter-keepalive
+fi
+/usr/local/bin/liter-boot.sh
+";
+            RunWslStdinScript(Program.DistroName, repairScript, null);
 
-            // Keep WSL2 distro alive in background while Docker is active (at most 1 keepalive process, terminated on Stop All)
+            // Keep WSL2 distro alive in background while Docker is active (detached so parent pipes never hang)
             int kaRc;
             RunProcessStdout("wsl.exe", "-d " + Program.DistroName + " -- /bin/sh -c \"[ -s /var/run/liter-keepalive.pid ] && kill -0 $(cat /var/run/liter-keepalive.pid) 2>/dev/null\"", out kaRc);
             if (kaRc != 0)
@@ -1993,8 +2717,8 @@ namespace LiTerWindows
                     {
                         FileName = "wsl.exe",
                         Arguments = "-d " + Program.DistroName + " --exec /usr/local/bin/liter-keepalive",
-                        UseShellExecute = false,
-                        CreateNoWindow = true
+                        UseShellExecute = true,
+                        WindowStyle = ProcessWindowStyle.Hidden
                     });
                     if (p != null) p.Dispose();
                 }
@@ -2161,13 +2885,14 @@ namespace LiTerWindows
         {
             if (enable)
             {
+                string exePath = Application.ExecutablePath;
                 string psCmd =
-                    "$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -WindowStyle Hidden -Command \"wsl.exe -d " + Program.DistroName + " --exec /usr/local/bin/liter-keepalive\"';" +
+                    "$a = New-ScheduledTaskAction -Execute '" + exePath.Replace("'", "''") + "' -Argument 'boot';" +
                     "$t = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME;" +
                     "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0);" +
                     "Register-ScheduledTask -TaskName '" + Program.TaskName + "' -Action $a -Trigger $t -Settings $s -Force | Out-Null";
                 int rc = RunProcessStream("powershell.exe", "-NoProfile -Command \"" + psCmd.Replace("\"", "\\\"") + "\"", log);
-                if (rc == 0) Log(log, "Autostart diaktifkan (dockerd otomatis jalan senyap saat Windows login).");
+                if (rc == 0) Log(log, "Autostart diaktifkan (dockerd & Ollama Portable ikut menyala saat Windows login).");
                 return rc;
             }
             else
@@ -2459,8 +3184,11 @@ cat > /usr/local/bin/liter-boot.sh <<'EOF'
 #!/bin/sh
 export PATH=""/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin""
 mkdir -p /var/log /run
+WIN_GW=$(ip route 2>/dev/null | awk '/default/{print $3; exit}')
+GW_FLAG=""""
+[ -n ""$WIN_GW"" ] && GW_FLAG=""--host-gateway-ip=$WIN_GW""
 if ! docker info >/dev/null 2>&1 && ! pgrep -f '/usr/bin/dockerd' >/dev/null 2>&1; then
-    nohup /usr/bin/dockerd --userland-proxy-path=/usr/bin/docker-proxy >/var/log/dockerd.log 2>&1 </dev/null &
+    nohup /usr/bin/dockerd --userland-proxy-path=/usr/bin/docker-proxy $GW_FLAG >/var/log/dockerd.log 2>&1 </dev/null &
 fi
 EOF
 chmod 755 /usr/local/bin/liter-boot.sh
@@ -2470,7 +3198,7 @@ cat > /usr/local/bin/liter-keepalive <<'EOF'
 export PATH=""/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin""
 echo $$ > /var/run/liter-keepalive.pid
 /usr/local/bin/liter-boot.sh
-exec sleep infinity
+exec sleep infinity </dev/null >/dev/null 2>&1
 EOF
 chmod 755 /usr/local/bin/liter-keepalive
 

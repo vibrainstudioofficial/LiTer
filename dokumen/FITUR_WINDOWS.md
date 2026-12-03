@@ -8,7 +8,7 @@ Dokumen ini menjelaskan secara rinci seluruh fitur, arsitektur, mode distribusi 
 
 **LiTer for Windows** adalah workstation development Linux & **Docker Engine native** yang ringan untuk **Windows 10/11 (x64)** di atas **WSL2** tanpa memerlukan Docker Desktop. Seluruh antarmuka desktop dan installer dibangun memakai `WinForms` C# (.NET Framework bawaan Windows via `csc.exe`) tanpa ketergantungan SDK eksternal.
 
-- **Dashboard & Engine CLI:** [LiTer.cs](file:///d:/docker/termul/windows/src/LiTer.cs), [ContainerModal.cs](file:///d:/docker/termul/windows/src/ContainerModal.cs), [ModernUi.cs](file:///d:/docker/termul/windows/src/ModernUi.cs)
+- **Dashboard & Engine CLI:** [LiTer.cs](file:///d:/docker/termul/windows/src/LiTer.cs), [OllamaManager.cs](file:///d:/docker/termul/windows/src/OllamaManager.cs), [ContainerModal.cs](file:///d:/docker/termul/windows/src/ContainerModal.cs), [ModernUi.cs](file:///d:/docker/termul/windows/src/ModernUi.cs)
 - **Setup Installer Wizard:** [SetupWizard.cs](file:///d:/docker/termul/windows/setup-src/SetupWizard.cs)
 - **Provisioning Alpine & Docker:** [setup-alpine.sh](file:///d:/docker/termul/windows/scripts/setup-alpine.sh)
 - **Build Script Binary Windows:** [build-exe.ps1](file:///d:/docker/termul/windows/build-exe.ps1)
@@ -81,7 +81,7 @@ Antarmuka utama di [LiTer.cs](file:///d:/docker/termul/windows/src/LiTer.cs) & [
    - Indikator live status engine (`Not Installed`, `Docker Idle`, `Docker Running`).
    - Tombol `▶ Start All`, `>_ Open Terminal` (membuka Windows Terminal `wt.exe` atau `wsl.exe` langsung di `/containers`), `⏹ Stop All (0 MB)`, serta checkmark **Autostart saat Windows dimulai**.
 2. **Halaman `Dashboard & Projects`:**
-   - **4 Kartu Status Live** (diperbarui otomatis tiap 4 detik saat window aktif & idle): `WSL2 DISTRO`, `DOCKER ENGINE`, `AUTOSTART`, dan `DISK (VHDX)`.
+   - **5 Kartu Status Live** (diperbarui otomatis tiap 7 detik dengan 1 probe WSL terpadu): `WSL2 DISTRO`, `DOCKER ENGINE`, `OLLAMA AI`, `AUTOSTART`, dan `DISK (VHDX)`.
    - **Aksi Cepat Atas:** `📂 Containers` (buka folder `containers\` di Explorer), `🐳 Docker PS`, dan `↻ Refresh`.
    - **Tabel `PROJECTS & CONTAINERS`:** pola `1 Folder = 1 Project` — memindai subfolder di `containers\` untuk file `docker-compose.yml`, `docker-compose.yaml`, `compose.yml`, atau `compose.yaml`. Folder kosong tetap tampil sebagai `(Empty Project)`. Klik ganda baris project untuk langsung mengedit.
    - **Panel `RECENT ACTIVITY`:** ringkasan log terbaru di bagian bawah dashboard.
@@ -125,7 +125,8 @@ Modal di [ContainerModal.cs](file:///d:/docker/termul/windows/src/ContainerModal
 | **Node.js 22 (App)** | `node:22-alpine` | `3000` | Runtime aplikasi Node.js |
 | **Python 3.12 (App)** | `python:3.12-alpine` | `8000` | Runtime aplikasi Python |
 | **WordPress (Apache)** | `wordpress:latest` | `8085` | CMS WordPress siap pakai |
-| **n8n (Automation)** | `n8nio/n8n:latest` | `5678` | Workflow automation self-hosted |
+| **n8n (Automation)** | `n8nio/n8n:latest` | `5678` | Workflow automation self-hosted + bridge Ollama |
+| **Open WebUI (AI Chat)** | `ghcr.io/open-webui/open-webui:main` | `3080` | Web UI ala ChatGPT terhubung ke Ollama Portable |
 | **MariaDB 11** | `mariadb:11` | `3307` | Database SQL kompatibel MySQL |
 | **MySQL 8** | `mysql:8` | `3306` | Server database MySQL 8 |
 | **PostgreSQL 16** | `postgres:16-alpine` | `5432` | Database relasional PostgreSQL |
@@ -148,8 +149,21 @@ Modal di [ContainerModal.cs](file:///d:/docker/termul/windows/src/ContainerModal
   - `liter-help` (`docker`, `disk`, `dev`, `net`)
   - `command_not_found_handle()` dengan konfirmasi `[y/N]` untuk memasang paket Alpine (`apk add --no-cache`).
 - **Mode CLI `LiTer.exe`:**
+  - `LiTer.exe boot` — nyalakan WSL2 `dockerd` & Ollama Portable (bila Auto-Sync aktif)
   - `LiTer.exe install [--force]` — pasang distro `LiTer` dengan output progres di stdout
-  - `LiTer.exe stop` — matikan VM WSL2 (`wsl --terminate LiTer`)
+  - `LiTer.exe stop` — matikan Ollama Portable + VM WSL2 (`wsl --terminate LiTer`) ke 0 MB RAM
+  - `LiTer.exe ollama start|stop|status|install|pull <model>` — kelola Ollama Portable dari CLI
   - `LiTer.exe autostart on|off` — aktifkan/nonaktifkan task autostart Windows
-  - `LiTer.exe uninstall` — hapus task autostart, distro WSL2, dan folder `wsl\` (menjaga `containers\`)
+  - `LiTer.exe uninstall` — hapus task autostart, distro WSL2, dan folder `wsl\` (menjaga `containers\` & `ollama\`)
+
+---
+
+## 8. Local AI Portable — Ollama Engine & Bridge Container
+
+Diimplementasikan di [OllamaManager.cs](file:///d:/docker/termul/windows/src/OllamaManager.cs) agar AI lokal berjalan **Full Portable** (pakai GPU Windows penuh, tanpa membebani `ext4.vhdx` atau batas RAM `.wslconfig`):
+
+- **Lokasi Mandiri (`<DataDir>\ollama\`):** menyimpan `ollama.exe`, library GPU/CPU (`lib/`), skrip portabel `ollama-cli.cmd`, serta seluruh model LLM di `ollama\models\` (`OLLAMA_MODELS`). Bila folder LiTer dipindahkan ke drive lain / USB / PC lain, seluruh runtime & model ikut berpindah.
+- **Auto-Sync Mengikuti LiTer:** jika opsi *"Ikut aktif otomatis saat LiTer dibuka / Start All"* dicentang (default aktif), Ollama Portable otomatis menyala saat LiTer dibuka atau klik **▶ Start All**, dan berhenti bersih bersama **⏹ Stop All (0 MB)** agar RAM & VRAM kembali ke **0 MB**.
+- **3 Opsi Instalasi:** **⬇ Download Portable** langsung dari rilis resmi `ollama/ollama` (`ollama-windows-amd64.zip` dengan progress bar & cancel), **📦 Import ZIP** lokal offline, atau **📋 Salin Sistem** bila Ollama sudah terpasang di Windows.
+- **Bridge ke Container Docker (`host.docker.internal:11434`):** skrip `/usr/local/bin/liter-boot.sh` otomatis menyetel `--host-gateway-ip` ke IP gateway Windows WSL2 sehingga container seperti **Open WebUI**, **n8n**, **Python**, **Node.js**, dan **PHP** dapat memanggil `http://host.docker.internal:11434` tanpa konfigurasi IP manual.
 - **Skrip Cadangan PowerShell/CMD:** tersedia di [windows](file:///d:/docker/termul/windows) ([install-liter.ps1](file:///d:/docker/termul/windows/install-liter.ps1), [LiTer.cmd](file:///d:/docker/termul/windows/LiTer.cmd), [liter-stop.cmd](file:///d:/docker/termul/windows/liter-stop.cmd), [enable-autostart.ps1](file:///d:/docker/termul/windows/enable-autostart.ps1), [disable-autostart.ps1](file:///d:/docker/termul/windows/disable-autostart.ps1), [uninstall-liter.ps1](file:///d:/docker/termul/windows/uninstall-liter.ps1)).
