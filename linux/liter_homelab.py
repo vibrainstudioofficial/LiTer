@@ -26,7 +26,7 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = BASE_DIR / "web"
 DEFAULT_CONTAINERS_DIR = Path(os.environ.get("LITER_CONTAINERS_DIR", "/opt/liter/containers"))
 GITHUB_RELEASES_API = "https://api.github.com/repos/vibrainstudioofficial/LiTer/releases/latest"
-FALLBACK_VERSION = "1.0.3"
+FALLBACK_VERSION = "1.0.4"
 
 COMPOSE_FILENAMES = ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml")
 

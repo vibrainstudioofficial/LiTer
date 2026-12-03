@@ -24,7 +24,7 @@ sudo bash install.sh
 ### Opsi 2: Install Langsung via Paket `.deb`
 ```bash
 sudo apt update
-sudo apt install -y ./liter-homelab_1.0.3_all.deb docker.io docker-compose-v2
+sudo apt install -y ./liter-homelab_1.0.4_all.deb docker.io docker-compose-v2
 ```
 *(Untuk mem-build ulang file `.deb`: jalankan `bash build-deb.sh` di dalam folder `linux/`).*
 

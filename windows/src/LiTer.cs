@@ -15,14 +15,14 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-[assembly: AssemblyVersion("1.0.3.0")]
-[assembly: AssemblyFileVersion("1.0.3.0")]
+[assembly: AssemblyVersion("1.0.4.0")]
+[assembly: AssemblyFileVersion("1.0.4.0")]
 
 namespace LiTerWindows
 {
     internal static class Program
     {
-        internal const string AppVersion = "1.0.3";
+        internal const string AppVersion = "1.0.4";
         internal const string DistroName = "LiTer";
         internal const string TaskName = "LiTer-Docker-Autostart";
         internal const string FallbackAlpineUrl =
@@ -153,6 +153,24 @@ namespace LiTerWindows
                             OllamaEngine.DownloadAndInstallPortable(null, msg => Console.WriteLine(msg), CancellationToken.None);
                             return 0;
                         }
+                        if (sub == "catalog")
+                        {
+                            string q = args.Length > 2 ? args[2] : "";
+                            string srcInfo;
+                            var cat = OllamaEngine.FetchCatalog(q, "popular", true, out srcInfo);
+                            Console.WriteLine(srcInfo);
+                            for (int ci = 0; ci < Math.Min(10, cat.Count); ci++)
+                                Console.WriteLine("  " + cat[ci].Name + " [" + cat[ci].ParamsText + "] (" + cat[ci].Capabilities + ")");
+                            return 0;
+                        }
+                        if (sub == "tags" && args.Length > 2)
+                        {
+                            var inst = OllamaEngine.GetInstalledModelNames();
+                            var tags = OllamaEngine.FetchModelTags(args[2], inst);
+                            for (int ti = 0; ti < Math.Min(10, tags.Count); ti++)
+                                Console.WriteLine("  " + tags[ti].FullName + " | " + tags[ti].SizeText + " | " + tags[ti].ContextText);
+                            return 0;
+                        }
                         var ost = OllamaEngine.GetStatus();
                         Console.WriteLine("Installed=" + ost.Installed + " Running=" + ost.Running + " Models=" + ost.ModelCount + " (" + ost.ModelsSizeText + ")");
                         return 0;
@@ -221,11 +239,14 @@ namespace LiTerWindows
         private CheckBox chkOllamaAutoSync;
         private CheckBox chkOllamaExpose;
         private ComboBox cmbOllamaModel;
+        private ModernButton btnOllamaBrowse;
         private ModernButton btnOllamaPull;
+        private ModernButton btnOllamaCancelPull;
         private ModernButton btnOllamaDelModel;
         private ModernButton btnOllamaChat;
         private DataGridView gridOllamaModels;
         private CancellationTokenSource ollamaCts;
+        private CancellationTokenSource ollamaPullCts;
         private bool suppressOllamaOptionEvent;
         private string lastOllamaGridSig = "";
 
@@ -308,11 +329,13 @@ namespace LiTerWindows
                     await RefreshStatusAsync(true);
                 }
                 await OnCheckUpdateAsync(true);
+                await SyncOllamaDropdownAsync();
             };
             FormClosed += (s, e) =>
             {
                 if (liveStatusTimer != null) liveStatusTimer.Stop();
                 if (ollamaCts != null) ollamaCts.Cancel();
+                if (ollamaPullCts != null) ollamaPullCts.Cancel();
             };
         }
 
@@ -819,13 +842,13 @@ namespace LiTerWindows
 
             cmbOllamaModel = new ComboBox
             {
-                Width = 225,
+                Width = 195,
                 BackColor = Theme.BgInput,
                 ForeColor = Theme.TextPrimary,
-                Font = new Font("Consolas", 9.5f),
+                Font = new Font("Consolas", 9.3f),
                 FlatStyle = FlatStyle.Flat,
                 DropDownStyle = ComboBoxStyle.DropDown,
-                Margin = new Padding(0, 2, 8, 0)
+                Margin = new Padding(0, 2, 6, 0)
             };
             cmbOllamaModel.Items.AddRange(new object[] {
                 "qwen2.5-coder:1.5b",
@@ -837,23 +860,32 @@ namespace LiTerWindows
             });
             cmbOllamaModel.SelectedIndex = 0;
 
-            btnOllamaPull = MakeModernBtn("⬇ Pull Model", Theme.AccentGreenBg, Color.FromArgb(46, 160, 67), Color.White, 118, 32);
+            btnOllamaBrowse = MakeModernBtn("🔍 Browse / Sync", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentBlue, 134, 32);
+            btnOllamaBrowse.Margin = new Padding(0, 0, 6, 0);
+            btnOllamaBrowse.Click += async (s, e) => await OnOllamaBrowseCatalogAsync();
+
+            btnOllamaPull = MakeModernBtn("⬇ Pull", Theme.AccentGreenBg, Color.FromArgb(46, 160, 67), Color.White, 84, 32);
             btnOllamaPull.BorderColor = Color.Transparent;
-            btnOllamaPull.Margin = new Padding(0, 0, 8, 0);
+            btnOllamaPull.Margin = new Padding(0, 0, 6, 0);
             btnOllamaPull.Click += async (s, e) => await OnOllamaPullModelAsync();
 
-            btnOllamaChat = MakeModernBtn("💬 Test Chat CLI", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentGreen, 134, 32);
-            btnOllamaChat.Margin = new Padding(0, 0, 8, 0);
+            btnOllamaCancelPull = MakeModernBtn("✕ Batal", Color.FromArgb(62, 26, 34), Color.FromArgb(88, 36, 46), Theme.AccentRed, 76, 32);
+            btnOllamaCancelPull.Margin = new Padding(0, 0, 6, 0);
+            btnOllamaCancelPull.Visible = false;
+            btnOllamaCancelPull.Click += (s, e) => { if (ollamaPullCts != null) ollamaPullCts.Cancel(); };
+
+            btnOllamaChat = MakeModernBtn("💬 Chat CLI", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentGreen, 108, 32);
+            btnOllamaChat.Margin = new Padding(0, 0, 6, 0);
             btnOllamaChat.Click += (s, e) => OnOllamaChatCli();
 
-            btnOllamaDelModel = MakeModernBtn("🗑 Hapus Model", Color.FromArgb(58, 26, 34), Color.FromArgb(80, 34, 44), Theme.AccentRed, 130, 32);
-            btnOllamaDelModel.Margin = new Padding(0, 0, 8, 0);
+            btnOllamaDelModel = MakeModernBtn("🗑 Hapus", Color.FromArgb(58, 26, 34), Color.FromArgb(80, 34, 44), Theme.AccentRed, 88, 32);
+            btnOllamaDelModel.Margin = new Padding(0, 0, 6, 0);
             btnOllamaDelModel.Click += async (s, e) => await OnOllamaDeleteModelAsync();
 
-            btnOllamaOpenWebUi = MakeModernBtn("🚀 Buat Open WebUI (Chat UI)", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentPurple, 210, 32);
+            btnOllamaOpenWebUi = MakeModernBtn("🚀 Open WebUI", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentPurple, 128, 32);
             btnOllamaOpenWebUi.Click += async (s, e) => await OnAddStackWithPresetAsync("openwebui");
 
-            mBar.Controls.AddRange(new Control[] { cmbOllamaModel, btnOllamaPull, btnOllamaChat, btnOllamaDelModel, btnOllamaOpenWebUi });
+            mBar.Controls.AddRange(new Control[] { cmbOllamaModel, btnOllamaBrowse, btnOllamaPull, btnOllamaCancelPull, btnOllamaChat, btnOllamaDelModel, btnOllamaOpenWebUi });
 
             gridOllamaModels = new DataGridView
             {
@@ -1273,6 +1305,7 @@ namespace LiTerWindows
                 btnOllamaInstall.Enabled = !state;
                 btnOllamaImportZip.Enabled = !state;
                 btnOllamaCopySys.Enabled = !state;
+                btnOllamaBrowse.Enabled = !state;
                 btnOllamaPull.Enabled = !state && olInst;
                 btnOllamaDelModel.Enabled = !state && olInst;
                 btnOllamaChat.Enabled = !state && olInst;
@@ -2013,6 +2046,52 @@ namespace LiTerWindows
             await RefreshStatusAsync();
         }
 
+        private async Task SyncOllamaDropdownAsync()
+        {
+            try
+            {
+                string srcInfo = "";
+                var list = await Task.Run(() => OllamaEngine.FetchCatalog("", "popular", true, out srcInfo));
+                if (list == null || list.Count == 0 || IsDisposed) return;
+
+                string cur = cmbOllamaModel.Text;
+                cmbOllamaModel.BeginUpdate();
+                cmbOllamaModel.Items.Clear();
+                foreach (var it in list)
+                {
+                    if (!cmbOllamaModel.Items.Contains(it.Name))
+                        cmbOllamaModel.Items.Add(it.Name);
+                }
+                if (!string.IsNullOrEmpty(cur)) cmbOllamaModel.Text = cur;
+                else if (cmbOllamaModel.Items.Count > 0) cmbOllamaModel.SelectedIndex = 0;
+                cmbOllamaModel.EndUpdate();
+            }
+            catch { }
+        }
+
+        private async Task OnOllamaBrowseCatalogAsync()
+        {
+            using (var modal = new OllamaCatalogForm())
+            {
+                if (modal.ShowDialog(this) != DialogResult.OK || string.IsNullOrWhiteSpace(modal.SelectedModelTag))
+                    return;
+
+                cmbOllamaModel.Text = modal.SelectedModelTag;
+                if (!OllamaEngine.IsInstalled())
+                {
+                    var ask = MessageBox.Show(
+                        "Model '" + modal.SelectedModelTag + "' sudah dipilih, namun Ollama Portable belum terpasang.\n\nInstall Ollama Portable sekarang?",
+                        "Ollama Belum Terpasang",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Question);
+                    if (ask == DialogResult.Yes)
+                        await OnOllamaDownloadInstallAsync();
+                    if (!OllamaEngine.IsInstalled()) return;
+                }
+                await OnOllamaPullModelAsync();
+            }
+        }
+
         private async Task OnOllamaPullModelAsync()
         {
             string model = (cmbOllamaModel.Text ?? "").Trim();
@@ -2022,13 +2101,21 @@ namespace LiTerWindows
                 return;
             }
             SetBusy(true);
+            btnOllamaCancelPull.Visible = true;
+            btnOllamaCancelPull.Enabled = true;
+            ollamaPullCts = new CancellationTokenSource();
             lblOllamaProgress.Text = "⏳ Mengunduh model '" + model + "' (lihat Activity Console untuk detail)...";
             try
             {
-                int rc = await Task.Run(() => OllamaEngine.PullModel(model, AppendLog));
+                int rc = await Task.Run(() => OllamaEngine.PullModel(model, AppendLog, ollamaPullCts.Token));
                 lblOllamaProgress.Text = rc == 0
                     ? "✓ Model '" + model + "' siap digunakan!"
                     : "⚠ Pull model selesai dengan kode " + rc;
+            }
+            catch (OperationCanceledException)
+            {
+                AppendLog("Download model '" + model + "' dibatalkan.");
+                lblOllamaProgress.Text = "Download model dibatalkan.";
             }
             catch (Exception ex)
             {
@@ -2037,6 +2124,8 @@ namespace LiTerWindows
             }
             finally
             {
+                btnOllamaCancelPull.Visible = false;
+                if (ollamaPullCts != null) { ollamaPullCts.Dispose(); ollamaPullCts = null; }
                 SetBusy(false);
             }
             await RefreshStatusAsync();

@@ -27,6 +27,27 @@ namespace LiTerWindows
         public bool IsLoaded;
     }
 
+    internal sealed class OllamaCatalogItem
+    {
+        public string Name;
+        public string Description;
+        public string ParamsText;
+        public string Capabilities;
+        public string DownloadsText;
+        public string UpdatedText;
+        public bool IsCloud;
+    }
+
+    internal sealed class OllamaTagItem
+    {
+        public string FullName;
+        public string SizeText;
+        public long SizeBytes;
+        public string ContextText;
+        public bool IsCloud;
+        public bool IsInstalled;
+    }
+
     internal sealed class OllamaStatus
     {
         public bool Installed;
@@ -408,12 +429,17 @@ namespace LiTerWindows
 
         public static int PullModel(string modelName, Action<string> log)
         {
+            return PullModel(modelName, log, CancellationToken.None);
+        }
+
+        public static int PullModel(string modelName, Action<string> log, CancellationToken cancel)
+        {
             string startMsg;
             if (!StartServer(log, out startMsg))
                 throw new InvalidOperationException(startMsg);
 
             Log(log, "Menarik model '" + modelName + "' ke " + Program.OllamaModelsDir + " ...");
-            return RunOllamaCli("pull " + modelName.Trim(), log);
+            return RunOllamaCli("pull " + modelName.Trim(), log, cancel);
         }
 
         public static int DeleteModel(string modelName, Action<string> log)
@@ -423,7 +449,7 @@ namespace LiTerWindows
                 throw new InvalidOperationException(startMsg);
 
             Log(log, "Menghapus model '" + modelName + "'...");
-            return RunOllamaCli("rm " + modelName.Trim(), log);
+            return RunOllamaCli("rm " + modelName.Trim(), log, CancellationToken.None);
         }
 
         public static void OpenChatTerminal(string modelName)
@@ -448,9 +474,8 @@ namespace LiTerWindows
             });
         }
 
-        private static int RunOllamaCli(string args, Action<string> log)
+        private static int RunOllamaCli(string args, Action<string> log, CancellationToken cancel)
         {
-            var cfg = LoadSettings();
             var psi = new ProcessStartInfo
             {
                 FileName = Program.OllamaExe,
@@ -470,6 +495,14 @@ namespace LiTerWindows
                 p.ErrorDataReceived += (s, e) => { if (!string.IsNullOrWhiteSpace(e.Data)) Log(log, CleanAnsi(e.Data)); };
                 p.BeginOutputReadLine();
                 p.BeginErrorReadLine();
+                while (!p.WaitForExit(250))
+                {
+                    if (cancel.IsCancellationRequested)
+                    {
+                        KillProcessTree(p.Id);
+                        throw new OperationCanceledException(cancel);
+                    }
+                }
                 p.WaitForExit();
                 return p.ExitCode;
             }
@@ -696,6 +729,282 @@ namespace LiTerWindows
         private static void Log(Action<string> log, string msg)
         {
             if (log != null) log(msg);
+        }
+
+        public static HashSet<string> GetInstalledModelNames()
+        {
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            bool running;
+            string dummy;
+            running = TryGetApiVersion(out dummy);
+            foreach (var m in ListModels(running))
+            {
+                if (!string.IsNullOrEmpty(m.Name)) set.Add(m.Name);
+            }
+            return set;
+        }
+
+        public static List<OllamaCatalogItem> FetchCatalog(string query, string filterKey, bool localOnly, out string sourceInfo)
+        {
+            string q = (query ?? "").Trim();
+            string fk = (filterKey ?? "popular").Trim().ToLowerInvariant();
+            string url = "https://ollama.com/search?o=popular";
+            if (fk == "newest") url = "https://ollama.com/search?o=newest";
+            else if (fk == "vision" || fk == "tools" || fk == "embedding" || fk == "thinking")
+                url = "https://ollama.com/search?o=popular&c=" + Uri.EscapeDataString(fk);
+            else if (fk == "coding")
+                url = "https://ollama.com/search?o=popular&q=" + Uri.EscapeDataString(string.IsNullOrEmpty(q) ? "coder" : q);
+
+            if (!string.IsNullOrEmpty(q) && fk != "coding")
+                url += "&q=" + Uri.EscapeDataString(q);
+
+            string cachePath = Path.Combine(Program.CacheDir, "ollama-catalog.tsv");
+            var results = new List<OllamaCatalogItem>();
+
+            try
+            {
+                string html = HttpGetString(url, 9000);
+                results = ParseSearchCards(html);
+                if (results.Count > 0 && string.IsNullOrEmpty(q) && fk == "popular")
+                    SaveCatalogCache(cachePath, results);
+                sourceInfo = "Live dari ollama.com (" + results.Count + " model)";
+            }
+            catch
+            {
+                results = LoadCatalogCache(cachePath);
+                if (results.Count > 0)
+                    sourceInfo = "Cache offline (" + results.Count + " model)";
+                else
+                {
+                    results = GetBuiltInCatalog();
+                    sourceInfo = "Katalog bawaan offline (" + results.Count + " model)";
+                }
+                if (!string.IsNullOrEmpty(q))
+                {
+                    var filtered = new List<OllamaCatalogItem>();
+                    foreach (var item in results)
+                    {
+                        if (item.Name.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            item.Description.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0)
+                            filtered.Add(item);
+                    }
+                    results = filtered;
+                }
+            }
+
+            if (localOnly)
+            {
+                var locals = new List<OllamaCatalogItem>();
+                foreach (var item in results)
+                {
+                    if (!item.IsCloud || !string.IsNullOrEmpty(item.ParamsText))
+                        locals.Add(item);
+                }
+                if (locals.Count > 0) return locals;
+            }
+            return results;
+        }
+
+        public static List<OllamaTagItem> FetchModelTags(string modelName, HashSet<string> installedNames)
+        {
+            var list = new List<OllamaTagItem>();
+            if (string.IsNullOrWhiteSpace(modelName)) return list;
+
+            string slug = modelName.Trim();
+            string url = "https://ollama.com/library/" + Uri.EscapeDataString(slug) + "/tags";
+            string html = HttpGetString(url, 9000);
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (Match m in Regex.Matches(html, @"<a\s+href=""/library/([^""]+)""\s+class=""md:hidden[^>]*>(.*?)</a>", RegexOptions.Singleline))
+            {
+                string fullTag = WebUtility.HtmlDecode(m.Groups[1].Value).Trim();
+                if (!fullTag.Contains(":") || !seen.Add(fullTag)) continue;
+
+                string body = Regex.Replace(m.Groups[2].Value, @"<[^>]+>", " ");
+                body = Regex.Replace(WebUtility.HtmlDecode(body), @"\s+", " ").Trim();
+
+                string sizeText = "—";
+                long sizeBytes = 0;
+                bool isCloud = body.IndexOf("cloud", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                               !Regex.IsMatch(body, @"\b\d+(?:\.\d+)?\s*(?:GB|MB|KB)\b", RegexOptions.IgnoreCase);
+
+                Match ms = Regex.Match(body, @"\b(\d+(?:\.\d+)?)\s*(GB|MB|KB)\b", RegexOptions.IgnoreCase);
+                if (ms.Success)
+                {
+                    double val;
+                    if (double.TryParse(ms.Groups[1].Value, System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out val))
+                    {
+                        string unit = ms.Groups[2].Value.ToUpperInvariant();
+                        sizeText = ms.Groups[1].Value + " " + unit;
+                        if (unit == "GB") sizeBytes = (long)(val * 1024L * 1024L * 1024L);
+                        else if (unit == "MB") sizeBytes = (long)(val * 1024L * 1024L);
+                        else sizeBytes = (long)(val * 1024L);
+                    }
+                }
+                else if (isCloud || fullTag.EndsWith(":cloud", StringComparison.OrdinalIgnoreCase))
+                {
+                    sizeText = "Cloud";
+                    isCloud = true;
+                }
+
+                string ctxText = "";
+                Match mc = Regex.Match(body, @"(\d+[KM]?\s*context\s*window)", RegexOptions.IgnoreCase);
+                if (mc.Success) ctxText = mc.Groups[1].Value.Replace("context window", "ctx").Trim();
+
+                list.Add(new OllamaTagItem
+                {
+                    FullName = fullTag,
+                    SizeText = sizeText,
+                    SizeBytes = sizeBytes,
+                    ContextText = ctxText,
+                    IsCloud = isCloud,
+                    IsInstalled = installedNames != null && installedNames.Contains(fullTag)
+                });
+            }
+
+            // Fallback generic :latest if HTML didn't expose md:hidden blocks
+            if (list.Count == 0)
+            {
+                string defTag = slug + ":latest";
+                list.Add(new OllamaTagItem
+                {
+                    FullName = defTag,
+                    SizeText = "—",
+                    SizeBytes = 0,
+                    ContextText = "",
+                    IsCloud = false,
+                    IsInstalled = installedNames != null && installedNames.Contains(defTag)
+                });
+            }
+            return list;
+        }
+
+        private static List<OllamaCatalogItem> ParseSearchCards(string html)
+        {
+            var items = new List<OllamaCatalogItem>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (Match m in Regex.Matches(html, @"<a\s+href=""/library/([^""/?]+)""[^>]*>(.*?)</a>", RegexOptions.Singleline))
+            {
+                string slug = WebUtility.HtmlDecode(m.Groups[1].Value).Trim();
+                if (string.IsNullOrEmpty(slug) || slug.Contains(":") || !seen.Add(slug)) continue;
+
+                string inner = m.Groups[2].Value;
+                string desc = "";
+                Match md = Regex.Match(inner, @"<p[^>]*>(.*?)</p>", RegexOptions.Singleline);
+                if (md.Success)
+                    desc = Regex.Replace(WebUtility.HtmlDecode(Regex.Replace(md.Groups[1].Value, @"<[^>]+>", " ")), @"\s+", " ").Trim();
+
+                var caps = new List<string>();
+                var parms = new List<string>();
+                bool hasCloud = false;
+
+                foreach (Match mb in Regex.Matches(inner, @"<span[^>]*rounded-md[^>]*>([^<]+)</span>", RegexOptions.IgnoreCase))
+                {
+                    string tok = WebUtility.HtmlDecode(mb.Groups[1].Value).Trim();
+                    if (string.IsNullOrEmpty(tok)) continue;
+                    if (tok.Equals("cloud", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasCloud = true;
+                        caps.Add("cloud");
+                    }
+                    else if (Regex.IsMatch(tok, @"^(?:[0-9.]+[bm]|e[0-9]+[bm])$", RegexOptions.IgnoreCase))
+                    {
+                        if (!parms.Contains(tok)) parms.Add(tok);
+                    }
+                    else
+                    {
+                        if (!caps.Contains(tok)) caps.Add(tok);
+                    }
+                }
+
+                string downloads = "";
+                Match mdl = Regex.Match(inner, @"title=""([\d,]+\s*downloads)""[^>]*>.*?<span[^>]*>([^<]+)</span>", RegexOptions.Singleline | RegexOptions.IgnoreCase);
+                if (mdl.Success) downloads = mdl.Groups[2].Value.Trim() + " pulls";
+
+                string updated = "";
+                Match mup = Regex.Match(inner, @"title=""Updated[^""]*""[^>]*>([^<]+)</span>", RegexOptions.IgnoreCase);
+                if (mup.Success) updated = mup.Groups[1].Value.Trim();
+
+                items.Add(new OllamaCatalogItem
+                {
+                    Name = slug,
+                    Description = desc,
+                    ParamsText = string.Join(", ", parms.ToArray()),
+                    Capabilities = string.Join(", ", caps.ToArray()),
+                    DownloadsText = downloads,
+                    UpdatedText = updated,
+                    IsCloud = hasCloud && parms.Count == 0
+                });
+            }
+            return items;
+        }
+
+        private static void SaveCatalogCache(string path, List<OllamaCatalogItem> items)
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                var sb = new StringBuilder();
+                foreach (var it in items)
+                {
+                    sb.Append(SanitizeTsv(it.Name)).Append('\t')
+                      .Append(SanitizeTsv(it.ParamsText)).Append('\t')
+                      .Append(SanitizeTsv(it.Capabilities)).Append('\t')
+                      .Append(SanitizeTsv(it.DownloadsText)).Append('\t')
+                      .Append(SanitizeTsv(it.UpdatedText)).Append('\t')
+                      .Append(it.IsCloud ? "1" : "0").Append('\t')
+                      .AppendLine(SanitizeTsv(it.Description));
+                }
+                File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        private static List<OllamaCatalogItem> LoadCatalogCache(string path)
+        {
+            var list = new List<OllamaCatalogItem>();
+            try
+            {
+                if (!File.Exists(path)) return list;
+                foreach (string raw in File.ReadAllLines(path, Encoding.UTF8))
+                {
+                    string[] p = raw.Split('\t');
+                    if (p.Length < 7 || string.IsNullOrWhiteSpace(p[0])) continue;
+                    list.Add(new OllamaCatalogItem
+                    {
+                        Name = p[0],
+                        ParamsText = p[1],
+                        Capabilities = p[2],
+                        DownloadsText = p[3],
+                        UpdatedText = p[4],
+                        IsCloud = p[5] == "1",
+                        Description = p[6]
+                    });
+                }
+            }
+            catch { }
+            return list;
+        }
+
+        private static string SanitizeTsv(string s)
+        {
+            return (s ?? "").Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ').Trim();
+        }
+
+        private static List<OllamaCatalogItem> GetBuiltInCatalog()
+        {
+            return new List<OllamaCatalogItem>
+            {
+                new OllamaCatalogItem { Name = "qwen2.5-coder", ParamsText = "0.5b, 1.5b, 3b, 7b, 14b", Capabilities = "coding", DownloadsText = "Popular", Description = "Model spesialis coding & pemrograman ringan hingga kuat dari Alibaba Qwen." },
+                new OllamaCatalogItem { Name = "llama3.2", ParamsText = "1b, 3b", Capabilities = "tools", DownloadsText = "Popular", Description = "Model Meta Llama 3.2 ultra-ringan (1B & 3B) cepat untuk laptop." },
+                new OllamaCatalogItem { Name = "qwen2.5", ParamsText = "0.5b, 1.5b, 3b, 7b, 14b", Capabilities = "tools", DownloadsText = "Popular", Description = "Model serba guna multibahasa (termasuk Bahasa Indonesia) yang efisien." },
+                new OllamaCatalogItem { Name = "deepseek-r1", ParamsText = "1.5b, 7b, 8b, 14b", Capabilities = "thinking", DownloadsText = "Popular", Description = "Model reasoning & pemecahan masalah logika bertahap." },
+                new OllamaCatalogItem { Name = "gemma2", ParamsText = "2b, 9b, 27b", Capabilities = "general", DownloadsText = "Popular", Description = "Model ringan Google Gemma 2 dengan kualitas teks & ringkasan bagus." },
+                new OllamaCatalogItem { Name = "phi4", ParamsText = "14b", Capabilities = "reasoning", DownloadsText = "Popular", Description = "Model Microsoft Phi-4 ringkas dengan kemampuan logika tinggi." },
+                new OllamaCatalogItem { Name = "nomic-embed-text", ParamsText = "137m", Capabilities = "embedding", DownloadsText = "Popular", Description = "Model embedding teks ringan untuk RAG & pencarian vektor (n8n / Open WebUI)." }
+            };
         }
 
         public static string FormatSize(long bytes)
