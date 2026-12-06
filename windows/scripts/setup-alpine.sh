@@ -22,10 +22,14 @@ apk add --no-cache \
 # Set root login shell to /bin/bash
 chsh -s /bin/bash root 2>/dev/null || sed -i 's|^root:.*:/bin/ash$|root:x:0:0:root:/root:/bin/bash|' /etc/passwd
 
-# Configure /etc/wsl.conf so dockerd starts automatically whenever LiTer boots
+# Configure /etc/wsl.conf so dockerd starts automatically and NTFS supports POSIX metadata
 cat > /etc/wsl.conf <<'EOF'
 [boot]
 command="/usr/local/bin/liter-boot.sh"
+
+[automount]
+enabled=true
+options="metadata"
 
 [network]
 hostname=liter
@@ -33,6 +37,11 @@ hostname=liter
 [interop]
 enabled=true
 appendWindowsPath=true
+EOF
+
+# LiTer Linux marker inside distro
+cat > /etc/liter-release <<'EOF'
+LITER_MANAGED=1
 EOF
 
 # Auto-boot script: starts dockerd cleanly in the background if not already running

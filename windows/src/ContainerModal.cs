@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -169,6 +170,10 @@ namespace LiTerWindows
         private TechStackTemplate selectedStack = ProjectModuleCatalog.Stacks[0];
         private readonly List<RoundedPanel> stackCards = new List<RoundedPanel>();
         private TextBox txtWizName;
+        private TextBox txtWizRootDir;
+        private ModernButton btnWizBrowseRoot;
+        private ComboBox cmbWizStartupMode;
+        private Label lblWizRootPreview;
         private TextBox txtWizDbName;
         private TextBox txtWizDbPass;
         private Panel pnlWizDbBox;
@@ -179,6 +184,7 @@ namespace LiTerWindows
         private TextBox txtCustomVol;
         private TextBox txtCustomEnv;
         private Panel pnlWizModules;
+        private CheckBox chkWizPortableData;
         private Label lblWiz2Note;
         private Label lblWiz2PortWarn;
         private readonly List<StepModuleRow> wizRows = new List<StepModuleRow>();
@@ -202,11 +208,26 @@ namespace LiTerWindows
         private int primaryHttpPort;
 
         private TextBox txtManualName;
+        private TextBox txtManualRootDir;
+        private ModernButton btnManualBrowseRoot;
+        private ComboBox cmbManualStartupMode;
+        private Label lblManualComposeNotice;
         private TextBox txtManualYaml;
         private Label lblManualPortWarn;
         private ModernButton btnManualBackMode;
+        private bool suppressManualDetect;
 
         public string StackName { get; private set; }
+        public string ProjectRootDir { get; private set; }
+        public bool AutoRunOnStart { get; private set; }
+        public string ProjectFolderPath
+        {
+            get
+            {
+                string root = string.IsNullOrWhiteSpace(ProjectRootDir) ? Program.ContainersDir : ProjectRootDir;
+                return string.IsNullOrWhiteSpace(StackName) ? root : Path.Combine(root, StackName);
+            }
+        }
         public string ComposeYaml { get; private set; }
         public bool RunAfterSave { get; private set; }
         public bool BuildAlreadyCompleted { get; private set; }
@@ -215,11 +236,13 @@ namespace LiTerWindows
         public bool HasSqlite { get; private set; }
         public bool HasAppFolder { get; private set; }
 
-        public ContainerModalForm(string existingName, string existingYaml, Dictionary<int, string> existingUsedPorts, string presetStackId = null)
+        public ContainerModalForm(string existingName, string existingYaml, Dictionary<int, string> existingUsedPorts, string presetStackId = null, string existingRootDir = null, bool existingAutoRun = false)
         {
             usedPorts = existingUsedPorts ?? new Dictionary<int, string>();
             lockFolderName = !string.IsNullOrWhiteSpace(existingName);
             editMode = lockFolderName && !string.IsNullOrWhiteSpace(existingYaml);
+            ProjectRootDir = string.IsNullOrWhiteSpace(existingRootDir) ? Program.ContainersDir : existingRootDir.Trim().TrimEnd('\\');
+            AutoRunOnStart = existingAutoRun;
 
             Text = editMode
                 ? "Edit Project — " + existingName
@@ -245,6 +268,10 @@ namespace LiTerWindows
             {
                 txtManualName.Text = existingName;
                 txtManualName.ReadOnly = true;
+                txtManualRootDir.Text = ProjectRootDir;
+                txtManualRootDir.ReadOnly = true;
+                btnManualBrowseRoot.Enabled = false;
+                cmbManualStartupMode.SelectedIndex = existingAutoRun ? 1 : 0;
                 txtManualYaml.Text = existingYaml.Replace("\r\n", "\n").Replace("\n", Environment.NewLine);
                 btnManualBackMode.Visible = false;
                 ShowPage("manual");
@@ -252,13 +279,22 @@ namespace LiTerWindows
             }
             else
             {
+                txtWizRootDir.Text = ProjectRootDir;
+                txtManualRootDir.Text = ProjectRootDir;
+                cmbWizStartupMode.SelectedIndex = existingAutoRun ? 1 : 0;
+                cmbManualStartupMode.SelectedIndex = existingAutoRun ? 1 : 0;
                 if (lockFolderName)
                 {
                     txtWizName.Text = existingName;
                     txtWizName.ReadOnly = true;
+                    txtWizRootDir.ReadOnly = true;
+                    btnWizBrowseRoot.Enabled = false;
                     txtManualName.Text = existingName;
                     txtManualName.ReadOnly = true;
+                    txtManualRootDir.ReadOnly = true;
+                    btnManualBrowseRoot.Enabled = false;
                 }
+                UpdateWizRootPreview();
                 if (!string.IsNullOrWhiteSpace(presetStackId))
                 {
                     TechStackTemplate matched = null;
@@ -318,7 +354,7 @@ namespace LiTerWindows
                 BackColor = Theme.BgSidebar
             };
             for (int i = 0; i < 4; i++) stepTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
-            string[] titles = { "1. Pilih Tech Stack", "2. Template Standar", "3. Cek & Yakin", "4. Build & Jalankan" };
+            string[] titles = { "1. Pilih Tech Stack", "2. Template Standar", "3. Cek & Yakin", "4. Create & Build" };
             for (int i = 0; i < 4; i++)
             {
                 stepLabels[i] = new Label
@@ -444,8 +480,7 @@ namespace LiTerWindows
                 Theme.AccentBlue,
                 () =>
                 {
-                    if (string.IsNullOrWhiteSpace(txtManualYaml.Text))
-                        txtManualYaml.Text = DefaultManualYaml();
+                    TryDetectExistingCompose(true);
                     ValidateManualPorts();
                     ShowPage("manual");
                 });
@@ -555,11 +590,97 @@ namespace LiTerWindows
             };
             txtWizName = MakeInput(0, 0, 220, selectedStack.DefaultProjectName);
             txtWizName.Font = new Font("Consolas", 9.5f);
+            txtWizName.TextChanged += (s, e) => UpdateWizRootPreview();
             nameFlow.Controls.AddRange(new Control[] { lblN, txtWizName });
             top.Controls.Add(lblTitle);
             top.Controls.Add(nameFlow);
 
-            var scrollWrap = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Theme.BgWindow, Padding = new Padding(0, 6, 0, 0) };
+            var rootBar = new RoundedPanel
+            {
+                Dock = DockStyle.Top,
+                Height = 96,
+                FillColor = Theme.BgCard,
+                BorderColor = Theme.BorderSubtle,
+                Padding = new Padding(12, 8, 12, 6),
+                Margin = new Padding(0, 0, 0, 6)
+            };
+            var rootTopRow = new Panel { Dock = DockStyle.Top, Height = 28, BackColor = Theme.BgCard };
+            var lblRoot = new Label
+            {
+                Dock = DockStyle.Left,
+                Width = 96,
+                Text = "Root Folder:",
+                UseMnemonic = false,
+                ForeColor = Theme.TextMuted,
+                Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+            btnWizBrowseRoot = MakeBtn("📁 Pilih Folder...", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentBlue, 138, 26);
+            btnWizBrowseRoot.Dock = DockStyle.Right;
+            btnWizBrowseRoot.Click += (s, e) => BrowseRootFolder(txtWizRootDir, false);
+            var rootGap = new Panel { Dock = DockStyle.Right, Width = 8, BackColor = Theme.BgCard };
+            txtWizRootDir = MakeInput(0, 0, 300, Program.ContainersDir);
+            txtWizRootDir.Dock = DockStyle.Fill;
+            txtWizRootDir.Font = new Font("Consolas", 8.8f);
+            txtWizRootDir.TextChanged += (s, e) =>
+            {
+                if (txtManualRootDir != null && txtManualRootDir.Text != txtWizRootDir.Text)
+                    txtManualRootDir.Text = txtWizRootDir.Text;
+                UpdateWizRootPreview();
+            };
+            rootTopRow.Controls.Add(txtWizRootDir);
+            rootTopRow.Controls.Add(rootGap);
+            rootTopRow.Controls.Add(btnWizBrowseRoot);
+            rootTopRow.Controls.Add(lblRoot);
+
+            var startupRow = new Panel { Dock = DockStyle.Top, Height = 30, BackColor = Theme.BgCard, Padding = new Padding(0, 4, 0, 0) };
+            var lblMode = new Label
+            {
+                Dock = DockStyle.Left,
+                Width = 96,
+                Text = "Mode Startup:",
+                UseMnemonic = false,
+                ForeColor = Theme.TextMuted,
+                Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+            cmbWizStartupMode = new ComboBox
+            {
+                Dock = DockStyle.Left,
+                Width = 340,
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = Theme.BgInput,
+                ForeColor = Theme.TextPrimary,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.8f)
+            };
+            cmbWizStartupMode.Items.AddRange(new object[] {
+                "Manual (Jalankan lewat tombol ▶ Run)",
+                "Autorun (Otomatis jalan saat LiTer aktif)"
+            });
+            cmbWizStartupMode.SelectedIndex = 0;
+            cmbWizStartupMode.SelectedIndexChanged += (s, e) =>
+            {
+                if (cmbManualStartupMode != null && cmbManualStartupMode.SelectedIndex != cmbWizStartupMode.SelectedIndex)
+                    cmbManualStartupMode.SelectedIndex = cmbWizStartupMode.SelectedIndex;
+            };
+            startupRow.Controls.Add(cmbWizStartupMode);
+            startupRow.Controls.Add(lblMode);
+
+            lblWizRootPreview = new Label
+            {
+                Dock = DockStyle.Bottom,
+                Height = 20,
+                UseMnemonic = false,
+                ForeColor = Theme.TextMuted,
+                Font = new Font("Consolas", 8f),
+                TextAlign = ContentAlignment.BottomLeft
+            };
+            rootBar.Controls.Add(lblWizRootPreview);
+            rootBar.Controls.Add(startupRow);
+            rootBar.Controls.Add(rootTopRow);
+
+            var scrollWrap = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Theme.BgWindow, Padding = new Padding(0, 8, 0, 0) };
             var grid = new TableLayoutPanel
             {
                 Dock = DockStyle.Top,
@@ -623,6 +744,7 @@ namespace LiTerWindows
 
             scrollWrap.Controls.Add(grid);
             body.Controls.Add(scrollWrap);
+            body.Controls.Add(rootBar);
             body.Controls.Add(top);
 
             var foot = MakeFooterBar(
@@ -758,6 +880,19 @@ namespace LiTerWindows
 
             pnlWizModules = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Theme.BgWindow, Padding = new Padding(0, 8, 0, 4) };
 
+            chkWizPortableData = new CheckBox
+            {
+                Dock = DockStyle.Bottom,
+                Height = 26,
+                Text = "Simpan data DB & WordPress di folder project (./data/ — Full Portable, aman jika WSL dihapus)",
+                UseMnemonic = false,
+                Checked = true,
+                ForeColor = Theme.AccentGreen,
+                BackColor = Theme.BgWindow,
+                Font = new Font("Segoe UI", 8.6f, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+
             lblWiz2PortWarn = new Label
             {
                 Dock = DockStyle.Bottom,
@@ -771,6 +906,7 @@ namespace LiTerWindows
             body.Controls.Add(pnlWizModules);
             body.Controls.Add(pnlWizCustomBox);
             body.Controls.Add(header);
+            body.Controls.Add(chkWizPortableData);
             body.Controls.Add(lblWiz2PortWarn);
 
             var foot = MakeFooterBar(
@@ -1043,7 +1179,7 @@ namespace LiTerWindows
             var foot = MakeFooterBar(
                 MakeBtn("← Kembali Ubah", Theme.BtnSurface, Theme.BgCardHover, Theme.TextMuted, 145, 34),
                 MakeBtn("💾 Simpan Saja", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentGreen, 135, 34),
-                MakeBtn("🚀 Create & Build Sekarang", Theme.AccentGreenBg, Color.FromArgb(46, 160, 67), Color.White, 215, 34),
+                MakeBtn("🔨 Create & Build", Theme.AccentGreenBg, Color.FromArgb(46, 160, 67), Color.White, 175, 34),
                 () => ShowPage("wiz2"),
                 () => SaveOnlyAndClose(false),
                 () => StartLiveBuildFromWizard()
@@ -1113,8 +1249,10 @@ namespace LiTerWindows
             var sb = new StringBuilder();
             var conn = new StringBuilder();
 
+            string targetDir = Path.Combine(GetSelectedRootDir(false), proj);
             sb.AppendLine("PROJECT : " + proj);
-            sb.AppendLine("FOLDER  : containers\\" + proj + "\\docker-compose.yml");
+            sb.AppendLine("FOLDER  : " + Path.Combine(targetDir, "docker-compose.yml"));
+            sb.AppendLine("STARTUP : " + (IsAutoRunSelected(false) ? "Autorun (otomatis jalan saat LiTer aktif)" : "Manual (jalankan sendiri lewat tombol ▶ Run)"));
             sb.AppendLine("NETWORK : app-net (semua modul saling terhubung)");
             sb.AppendLine("================================================================");
             sb.AppendLine();
@@ -1135,18 +1273,22 @@ namespace LiTerWindows
                 conn.AppendLine("CUSTOM_URL=" + curl);
             }
 
+            bool portableData = chkWizPortableData == null || chkWizPortableData.Checked;
             sb.AppendLine();
             sb.AppendLine("2. LOKASI FILE CODINGAN & DATA:");
             if (on.Contains("php") || on.Contains("nodejs") || on.Contains("python"))
-                sb.AppendLine("   • File App  : containers\\" + proj + "\\app\\");
+                sb.AppendLine("   • File App  : " + Path.Combine(targetDir, "app") + "\\");
             if (on.Contains("nginx"))
-                sb.AppendLine("   • File HTML : containers\\" + proj + "\\html\\");
+                sb.AppendLine("   • File HTML : " + Path.Combine(targetDir, "html") + "\\");
             if (on.Contains("wordpress"))
-                sb.AppendLine("   • WordPress : Docker Volume (WSL2 ext4 — boot & akses jauh lebih cepat)");
-            if (on.Contains("mysql") || on.Contains("mariadb") || on.Contains("postgres") || on.Contains("redis") || on.Contains("n8n"))
-                sb.AppendLine("   • Data DB   : Docker Volume (WSL2 ext4 — aman saat Stop/Start & cepat)");
-            else
-                sb.AppendLine("   • Data Aman : containers\\" + proj + "\\data\\ (tidak hilang saat Stop)");
+                sb.AppendLine(portableData
+                    ? "   • File WP   : " + Path.Combine(targetDir, "wp_html") + "\\ (Full Portable)"
+                    : "   • WordPress : Docker Volume (WSL2 ext4 — performa tinggi)");
+            if (on.Contains("mysql") || on.Contains("mariadb") || on.Contains("postgres"))
+                sb.AppendLine(portableData
+                    ? "   • Data DB   : " + Path.Combine(targetDir, "data") + "\\ (Full Portable — aman jika WSL dihapus)"
+                    : "   • Data DB   : Docker Volume (WSL2 ext4 — performa tinggi)");
+            sb.AppendLine("   • Data Lain : " + Path.Combine(targetDir, "data") + "\\ (SQLite, Redis, n8n, Open WebUI — Full Portable)");
 
             sb.AppendLine();
             sb.AppendLine("3. CARA KONEKSI ANTAR-MODUL (JANGAN PAKAI localhost DARI DALAM APP!):");
@@ -1289,38 +1431,48 @@ namespace LiTerWindows
                 if (r.Def.Id == "sqliteweb") sqlite = true;
                 if (r.Def.Id == "nodejs" || r.Def.Id == "python") appDir = true;
             }
+            string rootDir = GetSelectedRootDir(false);
+            if (!ValidateRootDir(rootDir)) return;
             returnPageOnBuildFail = "wiz3";
-            await ExecuteLiveBuildAsync(proj, yaml, nginx, php, sqlite, appDir);
+            await ExecuteLiveBuildAsync(proj, rootDir, IsAutoRunSelected(false), yaml, nginx, php, sqlite, appDir);
         }
 
         private async void StartLiveBuildFromManual()
         {
             string proj = SanitizeName(txtManualName.Text);
             string yaml = (txtManualYaml.Text ?? "").Replace("\r\n", "\n");
-            if (string.IsNullOrEmpty(proj) || !Regex.IsMatch(yaml, @"(?m)^\s*services\s*:"))
+            if (string.IsNullOrEmpty(proj))
             {
-                MessageBox.Show("Isi Nama Project dan docker-compose.yml yang valid terlebih dahulu.", "Validasi", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show("Isi Nama Project terlebih dahulu.", "Validasi", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
-            var conflicts = ValidateManualPorts();
-            if (conflicts.Count > 0)
+            bool hasServices = Regex.IsMatch(yaml, @"(?m)^\s*services\s*:");
+            if (hasServices)
             {
-                var ans = MessageBox.Show(
-                    "Terdeteksi bentrok port:\n• " + string.Join("\n• ", conflicts.ToArray()) + "\n\nTetap lanjut build?",
-                    "Peringatan Port", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-                if (ans != DialogResult.Yes) return;
+                var conflicts = ValidateManualPorts();
+                if (conflicts.Count > 0)
+                {
+                    var ans = MessageBox.Show(
+                        "Terdeteksi bentrok port:\n• " + string.Join("\n• ", conflicts.ToArray()) + "\n\nTetap lanjut build?",
+                        "Peringatan Port", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+                    if (ans != DialogResult.Yes) return;
+                }
             }
             primaryHttpPort = 0;
             Match pm = Regex.Match(yaml, @"""?(\d+):\d+""?");
             if (pm.Success) int.TryParse(pm.Groups[1].Value, out primaryHttpPort);
 
+            string rootDir = GetSelectedRootDir(true);
+            if (!ValidateRootDir(rootDir)) return;
             returnPageOnBuildFail = "manual";
-            await ExecuteLiveBuildAsync(proj, yaml, false, false, false, false);
+            await ExecuteLiveBuildAsync(proj, rootDir, IsAutoRunSelected(true), yaml, false, false, false, false);
         }
 
-        private async Task ExecuteLiveBuildAsync(string proj, string yaml, bool nginx, bool php, bool sqlite, bool appDir)
+        private async Task ExecuteLiveBuildAsync(string proj, string rootDir, bool autoRun, string yaml, bool nginx, bool php, bool sqlite, bool appDir)
         {
             StackName = proj;
+            ProjectRootDir = rootDir;
+            AutoRunOnStart = autoRun;
             ComposeYaml = yaml;
             HasNginx = nginx;
             HasPhp = php;
@@ -1330,7 +1482,7 @@ namespace LiTerWindows
             buildInProgress = true;
             txtBuildLog.Clear();
             lblBuildTitle.ForeColor = Theme.AccentAmber;
-            lblBuildTitle.Text = "⏳ Membuat folder & building container '" + proj + "' (pull image / docker compose up)...";
+            lblBuildTitle.Text = "⏳ Membuat folder & menyiapkan image/container '" + proj + "' (tanpa menjalankan)...";
             buildProgress.Style = ProgressBarStyle.Marquee;
             buildProgress.Visible = true;
             btnBuildBack.Visible = false;
@@ -1346,13 +1498,20 @@ namespace LiTerWindows
             };
 
             int rc = 1;
-            bool httpReady = false;
             try
             {
                 rc = await Task.Run(() =>
                 {
-                    append("[LiTer] Menyimpan containers\\" + proj + "\\docker-compose.yml ...");
-                    LiTerEngine.SaveStack(proj, yaml, nginx, php, sqlite, appDir);
+                    string targetDir = Path.Combine(rootDir, proj);
+                    append("[LiTer] Menyimpan " + Path.Combine(targetDir, "docker-compose.yml") + " ...");
+                    string savedDir = LiTerEngine.SaveStack(proj, yaml, nginx, php, sqlite, appDir, rootDir, autoRun);
+
+                    if (!Regex.IsMatch(yaml ?? "", @"(?m)^\s*services\s*:"))
+                    {
+                        append("[LiTer] docker-compose.yml masih kosong — dilewati tahap docker compose build.");
+                        append("[LiTer] Silakan isi docker-compose.yml secara manual pakai editor/tool lain, lalu klik ▶ Run.");
+                        return 0;
+                    }
 
                     if (!LiTerEngine.IsDistroInstalled())
                     {
@@ -1360,21 +1519,8 @@ namespace LiTerWindows
                         LiTerEngine.InstallDistro(false, append);
                     }
 
-                    append("[LiTer] Menjalankan: docker compose up -d");
-                    int upRc = LiTerEngine.ComposeUp(proj, append);
-                    if (upRc == 0 && primaryHttpPort > 0)
-                    {
-                        if (!IsDisposed)
-                        {
-                            BeginInvoke(new Action(() =>
-                            {
-                                lblBuildTitle.ForeColor = Theme.AccentAmber;
-                                lblBuildTitle.Text = "⏳ Container aktif — menunggu layanan siap di http://localhost:" + primaryHttpPort + " ...";
-                            }));
-                        }
-                        httpReady = LiTerEngine.WaitForHttpReady(primaryHttpPort, 40, append);
-                    }
-                    return upRc;
+                    append("[LiTer] Menjalankan: docker compose up --no-start (pull/build tanpa menjalankan container)");
+                    return LiTerEngine.ComposeBuildOnly(proj, append, savedDir);
                 });
             }
             catch (Exception ex)
@@ -1391,20 +1537,13 @@ namespace LiTerWindows
             if (rc == 0)
             {
                 BuildAlreadyCompleted = true;
-                RunAfterSave = true;
+                RunAfterSave = false;
                 lblBuildTitle.ForeColor = Theme.AccentGreen;
-                lblBuildTitle.Text = primaryHttpPort > 0
-                    ? (httpReady
-                        ? "✓ Project '" + proj + "' siap dibuka di browser (http://localhost:" + primaryHttpPort + ")!"
-                        : "✓ Container '" + proj + "' berjalan (layanan masih inisialisasi — coba buka browser beberapa detik lagi).")
-                    : "✓ Project '" + proj + "' berhasil di-build & sedang berjalan!";
-                btnBuildOpenBrowser.Visible = primaryHttpPort > 0;
+                lblBuildTitle.Text = "✓ Project '" + proj + "' selesai dibuat & di-build! Tekan ▶ Run di dashboard untuk menyalakan.";
+                btnBuildOpenBrowser.Visible = false;
                 btnBuildDone.Text = "✓ Selesai";
-                append(primaryHttpPort > 0
-                    ? (httpReady
-                        ? "[LiTer] Siap! Layanan merespons di http://localhost:" + primaryHttpPort
-                        : "[LiTer] Container aktif. Jika browser belum terbuka, tunggu beberapa detik lalu refresh http://localhost:" + primaryHttpPort)
-                    : "[LiTer] Selesai! Container aktif.");
+                append("[LiTer] Selesai! Container siap dan dalam keadaan Stopped (Mode: " + (autoRun ? "Autorun" : "Manual") + ").");
+                append("[LiTer] Klik tombol '▶ Run' pada project di dashboard kapan saja untuk menjalankannya.");
             }
             else
             {
@@ -1433,11 +1572,12 @@ namespace LiTerWindows
             var top = new RoundedPanel
             {
                 Dock = DockStyle.Top,
-                Height = 52,
+                Height = 120,
                 FillColor = Theme.BgCard,
                 BorderColor = Theme.BorderSubtle,
                 Padding = new Padding(14, 10, 14, 10)
             };
+            var row1 = new Panel { Dock = DockStyle.Top, Height = 32, BackColor = Theme.BgCard };
             var leftFlow = new FlowLayoutPanel
             {
                 Dock = DockStyle.Left,
@@ -1449,7 +1589,7 @@ namespace LiTerWindows
             };
             var lN = new Label
             {
-                Text = "Nama Project (folder di containers\\):",
+                Text = "Nama Project:",
                 UseMnemonic = false,
                 AutoSize = true,
                 ForeColor = Theme.TextMuted,
@@ -1457,21 +1597,89 @@ namespace LiTerWindows
             };
             txtManualName = MakeInput(0, 0, 220, "my-project");
             txtManualName.Font = new Font("Consolas", 9.5f);
+            txtManualName.TextChanged += (s, e) => { if (!editMode && !suppressManualDetect) TryDetectExistingCompose(true); };
             leftFlow.Controls.AddRange(new Control[] { lN, txtManualName });
 
             btnManualBackMode = MakeBtn("← Pilih Mode Wizard / Manual", Theme.BtnSurface, Theme.BgCardHover, Theme.TextMuted, 215, 30);
             btnManualBackMode.Dock = DockStyle.Right;
             btnManualBackMode.Click += (s, e) => ShowPage("choose");
 
-            top.Controls.Add(leftFlow);
-            top.Controls.Add(btnManualBackMode);
+            row1.Controls.Add(leftFlow);
+            row1.Controls.Add(btnManualBackMode);
 
-            var lblH = new Label
+            var row2 = new Panel { Dock = DockStyle.Top, Height = 32, BackColor = Theme.BgCard, Padding = new Padding(0, 4, 0, 0) };
+            var lRoot = new Label
+            {
+                Dock = DockStyle.Left,
+                Width = 96,
+                Text = "Root Folder:",
+                UseMnemonic = false,
+                ForeColor = Theme.TextMuted,
+                Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+            btnManualBrowseRoot = MakeBtn("📁 Pilih Folder...", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentBlue, 138, 26);
+            btnManualBrowseRoot.Dock = DockStyle.Right;
+            btnManualBrowseRoot.Click += (s, e) => BrowseRootFolder(txtManualRootDir, true);
+            var mGap = new Panel { Dock = DockStyle.Right, Width = 8, BackColor = Theme.BgCard };
+            txtManualRootDir = MakeInput(0, 0, 300, Program.ContainersDir);
+            txtManualRootDir.Dock = DockStyle.Fill;
+            txtManualRootDir.Font = new Font("Consolas", 8.8f);
+            txtManualRootDir.TextChanged += (s, e) =>
+            {
+                if (txtWizRootDir != null && txtWizRootDir.Text != txtManualRootDir.Text)
+                    txtWizRootDir.Text = txtManualRootDir.Text;
+                if (!editMode && !suppressManualDetect) TryDetectExistingCompose(true);
+            };
+            row2.Controls.Add(txtManualRootDir);
+            row2.Controls.Add(mGap);
+            row2.Controls.Add(btnManualBrowseRoot);
+            row2.Controls.Add(lRoot);
+
+            var row3 = new Panel { Dock = DockStyle.Bottom, Height = 30, BackColor = Theme.BgCard, Padding = new Padding(0, 4, 0, 0) };
+            var lMode = new Label
+            {
+                Dock = DockStyle.Left,
+                Width = 96,
+                Text = "Mode Startup:",
+                UseMnemonic = false,
+                ForeColor = Theme.TextMuted,
+                Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+            cmbManualStartupMode = new ComboBox
+            {
+                Dock = DockStyle.Left,
+                Width = 340,
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = Theme.BgInput,
+                ForeColor = Theme.TextPrimary,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.8f)
+            };
+            cmbManualStartupMode.Items.AddRange(new object[] {
+                "Manual (Jalankan lewat tombol ▶ Run)",
+                "Autorun (Otomatis jalan saat LiTer aktif)"
+            });
+            cmbManualStartupMode.SelectedIndex = 0;
+            cmbManualStartupMode.SelectedIndexChanged += (s, e) =>
+            {
+                if (cmbWizStartupMode != null && cmbWizStartupMode.SelectedIndex != cmbManualStartupMode.SelectedIndex)
+                    cmbWizStartupMode.SelectedIndex = cmbManualStartupMode.SelectedIndex;
+            };
+            row3.Controls.Add(cmbManualStartupMode);
+            row3.Controls.Add(lMode);
+
+            top.Controls.Add(row3);
+            top.Controls.Add(row2);
+            top.Controls.Add(row1);
+
+            lblManualComposeNotice = new Label
             {
                 Dock = DockStyle.Top,
                 Height = 28,
                 UseMnemonic = false,
-                Text = "DOCKER-COMPOSE.YML (Tulis atau paste konfigurasi bebas, lalu Simpan / Build):",
+                Text = "DOCKER-COMPOSE.YML (Kosongkan untuk bikin file kosong default — bisa diisi manual pakai tool lain):",
                 ForeColor = Theme.AccentBlue,
                 Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
                 TextAlign = ContentAlignment.BottomLeft
@@ -1502,14 +1710,14 @@ namespace LiTerWindows
             };
 
             body.Controls.Add(txtManualYaml);
-            body.Controls.Add(lblH);
+            body.Controls.Add(lblManualComposeNotice);
             body.Controls.Add(lblManualPortWarn);
             body.Controls.Add(top);
 
             var foot = MakeFooterBar(
                 MakeBtn("Batal", Theme.BtnSurface, Theme.BgCardHover, Theme.TextMuted, 100, 34),
                 MakeBtn("💾 Simpan Saja", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentGreen, 135, 34),
-                MakeBtn("🚀 Simpan & Build Sekarang", Theme.AccentGreenBg, Color.FromArgb(46, 160, 67), Color.White, 215, 34),
+                MakeBtn("🔨 Simpan & Build", Theme.AccentGreenBg, Color.FromArgb(46, 160, 67), Color.White, 175, 34),
                 () => { DialogResult = DialogResult.Cancel; Close(); },
                 () => SaveOnlyAndClose(true),
                 () => StartLiveBuildFromManual()
@@ -1545,14 +1753,23 @@ namespace LiTerWindows
         private void SaveOnlyAndClose(bool isManual)
         {
             string proj = SanitizeName(isManual ? txtManualName.Text : txtWizName.Text);
+            string rootDir = GetSelectedRootDir(isManual);
             string yaml = (isManual ? txtManualYaml.Text : txtReviewYaml.Text) ?? "";
-            if (string.IsNullOrEmpty(proj) || !Regex.IsMatch(yaml, @"(?m)^\s*services\s*:"))
+            if (string.IsNullOrEmpty(proj))
             {
-                MessageBox.Show("Nama Project dan konfigurasi services: tidak boleh kosong.", "Validasi", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show("Nama Project tidak boleh kosong.", "Validasi", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
+            if (!isManual && !Regex.IsMatch(yaml, @"(?m)^\s*services\s*:"))
+            {
+                MessageBox.Show("Konfigurasi services: tidak boleh kosong pada mode Wizard.", "Validasi", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (!ValidateRootDir(rootDir)) return;
 
             StackName = proj;
+            ProjectRootDir = rootDir;
+            AutoRunOnStart = IsAutoRunSelected(isManual);
             ComposeYaml = yaml.Replace("\r\n", "\n");
             RunAfterSave = false;
             BuildAlreadyCompleted = false;
@@ -1574,11 +1791,12 @@ namespace LiTerWindows
         private string DefaultManualYaml()
         {
             int port = allocatedPorts.ContainsKey("nginx") ? allocatedPorts["nginx"] : 8088;
+            string restartPol = IsAutoRunSelected(true) ? "unless-stopped" : "\"no\"";
             return
                 "services:\n" +
                 "  app:\n" +
                 "    image: nginx:alpine\n" +
-                "    restart: unless-stopped\n" +
+                "    restart: " + restartPol + "\n" +
                 "    ports:\n" +
                 "      - \"" + port + ":80\"\n" +
                 "    volumes:\n" +
@@ -1591,6 +1809,8 @@ namespace LiTerWindows
 
         private string BuildComposeYaml(string proj, string dbName, string dbPass, List<StepModuleRow> selected)
         {
+            string restartPol = IsAutoRunSelected(false) ? "unless-stopped" : "\"no\"";
+            bool portableData = chkWizPortableData == null || chkWizPortableData.Checked;
             bool hasMysql = false, hasMariadb = false;
             foreach (var r in selected)
             {
@@ -1613,7 +1833,7 @@ namespace LiTerWindows
                         sb.AppendLine("  php:");
                         sb.AppendLine("    image: php:8.3-apache");
                         sb.AppendLine("    container_name: " + cname);
-                        sb.AppendLine("    restart: unless-stopped");
+                        sb.AppendLine("    restart: " + restartPol);
                         sb.AppendLine("    ports: [\"" + port + ":80\"]");
                         sb.AppendLine("    volumes: [\"./app:/var/www/html\", \"./data:/var/www/data\"]");
                         sb.AppendLine("    extra_hosts: [\"host.docker.internal:host-gateway\"]");
@@ -1623,7 +1843,7 @@ namespace LiTerWindows
                         sb.AppendLine("  sqliteweb:");
                         sb.AppendLine("    image: coleifer/sqlite-web:latest");
                         sb.AppendLine("    container_name: " + cname);
-                        sb.AppendLine("    restart: unless-stopped");
+                        sb.AppendLine("    restart: " + restartPol);
                         sb.AppendLine("    environment: { SQLITE_DATABASE: \"database.sqlite\" }");
                         sb.AppendLine("    ports: [\"" + port + ":8080\"]");
                         sb.AppendLine("    volumes: [\"./data:/data\"]");
@@ -1633,7 +1853,7 @@ namespace LiTerWindows
                         sb.AppendLine("  nginx:");
                         sb.AppendLine("    image: nginx:alpine");
                         sb.AppendLine("    container_name: " + cname);
-                        sb.AppendLine("    restart: unless-stopped");
+                        sb.AppendLine("    restart: " + restartPol);
                         sb.AppendLine("    ports: [\"" + port + ":80\"]");
                         sb.AppendLine("    volumes: [\"./html:/usr/share/nginx/html\"]");
                         sb.AppendLine("    networks: [app-net]");
@@ -1644,7 +1864,7 @@ namespace LiTerWindows
                         sb.AppendLine("    container_name: " + cname);
                         sb.AppendLine("    working_dir: /app");
                         sb.AppendLine("    command: [\"sh\", \"-c\", \"node -e \\\"require('http').createServer((req,res)=>res.end('LiTer Node.js Ready!')).listen(3000)\\\"\"]");
-                        sb.AppendLine("    restart: unless-stopped");
+                        sb.AppendLine("    restart: " + restartPol);
                         sb.AppendLine("    ports: [\"" + port + ":3000\"]");
                         sb.AppendLine("    volumes: [\"./app:/app\", \"./data:/data\"]");
                         sb.AppendLine("    extra_hosts: [\"host.docker.internal:host-gateway\"]");
@@ -1656,7 +1876,7 @@ namespace LiTerWindows
                         sb.AppendLine("    container_name: " + cname);
                         sb.AppendLine("    working_dir: /app");
                         sb.AppendLine("    command: [\"python\", \"-m\", \"http.server\", \"8000\"]");
-                        sb.AppendLine("    restart: unless-stopped");
+                        sb.AppendLine("    restart: " + restartPol);
                         sb.AppendLine("    ports: [\"" + port + ":8000\"]");
                         sb.AppendLine("    volumes: [\"./app:/app\", \"./data:/data\"]");
                         sb.AppendLine("    extra_hosts: [\"host.docker.internal:host-gateway\"]");
@@ -1666,73 +1886,87 @@ namespace LiTerWindows
                         sb.AppendLine("  mysql:");
                         sb.AppendLine("    image: mysql:8");
                         sb.AppendLine("    container_name: " + cname);
-                        sb.AppendLine("    restart: unless-stopped");
+                        sb.AppendLine("    restart: " + restartPol);
                         sb.AppendLine("    environment:");
                         sb.AppendLine("      MYSQL_ROOT_PASSWORD: \"" + dbPass + "\"");
                         sb.AppendLine("      MYSQL_DATABASE: \"" + dbName + "\"");
                         sb.AppendLine("    ports: [\"" + port + ":3306\"]");
-                        sb.AppendLine("    volumes: [\"mysql_data:/var/lib/mysql\"]");
+                        if (portableData)
+                            sb.AppendLine("    volumes: [\"./data/mysql:/var/lib/mysql\"]");
+                        else
+                        {
+                            sb.AppendLine("    volumes: [\"mysql_data:/var/lib/mysql\"]");
+                            namedVolumes.Add("mysql_data");
+                        }
                         sb.AppendLine("    healthcheck:");
                         sb.AppendLine("      test: [\"CMD-SHELL\", \"mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent\"]");
                         sb.AppendLine("      interval: 3s");
                         sb.AppendLine("      timeout: 3s");
                         sb.AppendLine("      retries: 20");
                         sb.AppendLine("    networks: [app-net]");
-                        namedVolumes.Add("mysql_data");
                         break;
                     case "mariadb":
                         sb.AppendLine("  mariadb:");
                         sb.AppendLine("    image: mariadb:11");
                         sb.AppendLine("    container_name: " + cname);
-                        sb.AppendLine("    restart: unless-stopped");
+                        sb.AppendLine("    restart: " + restartPol);
                         sb.AppendLine("    environment:");
                         sb.AppendLine("      MARIADB_ROOT_PASSWORD: \"" + dbPass + "\"");
                         sb.AppendLine("      MARIADB_DATABASE: \"" + dbName + "\"");
                         sb.AppendLine("    ports: [\"" + port + ":3306\"]");
-                        sb.AppendLine("    volumes: [\"mariadb_data:/var/lib/mysql\"]");
+                        if (portableData)
+                            sb.AppendLine("    volumes: [\"./data/mariadb:/var/lib/mysql\"]");
+                        else
+                        {
+                            sb.AppendLine("    volumes: [\"mariadb_data:/var/lib/mysql\"]");
+                            namedVolumes.Add("mariadb_data");
+                        }
                         sb.AppendLine("    healthcheck:");
                         sb.AppendLine("      test: [\"CMD\", \"healthcheck.sh\", \"--connect\", \"--innodb_initialized\"]");
                         sb.AppendLine("      interval: 3s");
                         sb.AppendLine("      timeout: 3s");
                         sb.AppendLine("      retries: 20");
                         sb.AppendLine("    networks: [app-net]");
-                        namedVolumes.Add("mariadb_data");
                         break;
                     case "postgres":
                         sb.AppendLine("  postgres:");
                         sb.AppendLine("    image: postgres:16-alpine");
                         sb.AppendLine("    container_name: " + cname);
-                        sb.AppendLine("    restart: unless-stopped");
+                        sb.AppendLine("    restart: " + restartPol);
                         sb.AppendLine("    environment:");
                         sb.AppendLine("      POSTGRES_USER: \"postgres\"");
                         sb.AppendLine("      POSTGRES_PASSWORD: \"" + dbPass + "\"");
                         sb.AppendLine("      POSTGRES_DB: \"" + dbName + "\"");
                         sb.AppendLine("    ports: [\"" + port + ":5432\"]");
-                        sb.AppendLine("    volumes: [\"postgres_data:/var/lib/postgresql/data\"]");
+                        if (portableData)
+                            sb.AppendLine("    volumes: [\"./data/postgres:/var/lib/postgresql/data\"]");
+                        else
+                        {
+                            sb.AppendLine("    volumes: [\"postgres_data:/var/lib/postgresql/data\"]");
+                            namedVolumes.Add("postgres_data");
+                        }
                         sb.AppendLine("    healthcheck:");
                         sb.AppendLine("      test: [\"CMD-SHELL\", \"pg_isready -U postgres\"]");
                         sb.AppendLine("      interval: 3s");
                         sb.AppendLine("      timeout: 3s");
                         sb.AppendLine("      retries: 15");
                         sb.AppendLine("    networks: [app-net]");
-                        namedVolumes.Add("postgres_data");
                         break;
                     case "redis":
                         sb.AppendLine("  redis:");
                         sb.AppendLine("    image: redis:7-alpine");
                         sb.AppendLine("    container_name: " + cname);
                         sb.AppendLine("    command: [\"redis-server\", \"--appendonly\", \"yes\"]");
-                        sb.AppendLine("    restart: unless-stopped");
+                        sb.AppendLine("    restart: " + restartPol);
                         sb.AppendLine("    ports: [\"" + port + ":6379\"]");
-                        sb.AppendLine("    volumes: [\"redis_data:/data\"]");
+                        sb.AppendLine("    volumes: [\"./data/redis:/data\"]");
                         sb.AppendLine("    networks: [app-net]");
-                        namedVolumes.Add("redis_data");
                         break;
                     case "phpmyadmin":
                         sb.AppendLine("  phpmyadmin:");
                         sb.AppendLine("    image: phpmyadmin:latest");
                         sb.AppendLine("    container_name: " + cname);
-                        sb.AppendLine("    restart: unless-stopped");
+                        sb.AppendLine("    restart: " + restartPol);
                         if (linkedDb != null)
                         {
                             sb.AppendLine("    depends_on:");
@@ -1748,7 +1982,7 @@ namespace LiTerWindows
                         sb.AppendLine("  adminer:");
                         sb.AppendLine("    image: adminer:latest");
                         sb.AppendLine("    container_name: " + cname);
-                        sb.AppendLine("    restart: unless-stopped");
+                        sb.AppendLine("    restart: " + restartPol);
                         sb.AppendLine("    ports: [\"" + port + ":8080\"]");
                         sb.AppendLine("    networks: [app-net]");
                         break;
@@ -1756,7 +1990,7 @@ namespace LiTerWindows
                         sb.AppendLine("  wordpress:");
                         sb.AppendLine("    image: wordpress:latest");
                         sb.AppendLine("    container_name: " + cname);
-                        sb.AppendLine("    restart: unless-stopped");
+                        sb.AppendLine("    restart: " + restartPol);
                         if (linkedDb != null)
                         {
                             sb.AppendLine("    depends_on:");
@@ -1769,42 +2003,45 @@ namespace LiTerWindows
                             sb.AppendLine("      WORDPRESS_DB_NAME: \"" + dbName + "\"");
                         }
                         sb.AppendLine("    ports: [\"" + port + ":80\"]");
-                        sb.AppendLine("    volumes: [\"wp_html:/var/www/html\"]");
+                        if (portableData)
+                            sb.AppendLine("    volumes: [\"./wp_html:/var/www/html\"]");
+                        else
+                        {
+                            sb.AppendLine("    volumes: [\"wp_html:/var/www/html\"]");
+                            namedVolumes.Add("wp_html");
+                        }
                         sb.AppendLine("    networks: [app-net]");
-                        namedVolumes.Add("wp_html");
                         break;
                     case "n8n":
                         sb.AppendLine("  n8n:");
                         sb.AppendLine("    image: n8nio/n8n:latest");
                         sb.AppendLine("    container_name: " + cname);
-                        sb.AppendLine("    restart: unless-stopped");
+                        sb.AppendLine("    restart: " + restartPol);
                         sb.AppendLine("    environment:");
                         sb.AppendLine("      OLLAMA_HOST: \"http://host.docker.internal:11434\"");
                         sb.AppendLine("    ports: [\"" + port + ":5678\"]");
-                        sb.AppendLine("    volumes: [\"n8n_data:/home/node/.n8n\"]");
+                        sb.AppendLine("    volumes: [\"./data/n8n:/home/node/.n8n\"]");
                         sb.AppendLine("    extra_hosts: [\"host.docker.internal:host-gateway\"]");
                         sb.AppendLine("    networks: [app-net]");
-                        namedVolumes.Add("n8n_data");
                         break;
                     case "openwebui":
                         sb.AppendLine("  openwebui:");
                         sb.AppendLine("    image: ghcr.io/open-webui/open-webui:main");
                         sb.AppendLine("    container_name: " + cname);
-                        sb.AppendLine("    restart: unless-stopped");
+                        sb.AppendLine("    restart: " + restartPol);
                         sb.AppendLine("    environment:");
                         sb.AppendLine("      OLLAMA_BASE_URL: \"http://host.docker.internal:11434\"");
                         sb.AppendLine("      WEBUI_AUTH: \"False\"");
                         sb.AppendLine("    ports: [\"" + port + ":8080\"]");
-                        sb.AppendLine("    volumes: [\"openwebui_data:/app/backend/data\"]");
+                        sb.AppendLine("    volumes: [\"./data/openwebui:/app/backend/data\"]");
                         sb.AppendLine("    extra_hosts: [\"host.docker.internal:host-gateway\"]");
                         sb.AppendLine("    networks: [app-net]");
-                        namedVolumes.Add("openwebui_data");
                         break;
                     case "mailpit":
                         sb.AppendLine("  mailpit:");
                         sb.AppendLine("    image: axllent/mailpit:latest");
                         sb.AppendLine("    container_name: " + cname);
-                        sb.AppendLine("    restart: unless-stopped");
+                        sb.AppendLine("    restart: " + restartPol);
                         sb.AppendLine("    ports: [\"" + port + ":8025\", \"1025:1025\"]");
                         sb.AppendLine("    networks: [app-net]");
                         break;
@@ -1817,7 +2054,7 @@ namespace LiTerWindows
                 sb.AppendLine("  custom_app:");
                 sb.AppendLine("    image: " + txtCustomImg.Text.Trim());
                 sb.AppendLine("    container_name: liter-" + proj + "-custom");
-                sb.AppendLine("    restart: unless-stopped");
+                sb.AppendLine("    restart: " + restartPol);
                 sb.AppendLine("    ports: [\"" + (int)numCustomHostPort.Value + ":" + (int)numCustomContPort.Value + "\"]");
                 if (!string.IsNullOrWhiteSpace(txtCustomEnv.Text) && txtCustomEnv.Text.Contains("="))
                 {
@@ -1862,6 +2099,130 @@ namespace LiTerWindows
             if (string.Equals(owner, "Windows Host", StringComparison.OrdinalIgnoreCase))
                 return "Port " + port + svc + " sedang dipakai proses Windows lain — ubah angkanya!";
             return "Port " + port + svc + " sudah dipakai project '" + owner + "'";
+        }
+
+        private void BrowseRootFolder(TextBox targetBox, bool isManual)
+        {
+            using (var dlg = new FolderBrowserDialog())
+            {
+                dlg.Description = "Pilih folder project (jika sudah ada docker-compose.yml akan langsung dipakai) atau Root Folder";
+                dlg.ShowNewFolderButton = true;
+                string cur = (targetBox != null ? targetBox.Text : "") ?? "";
+                if (!string.IsNullOrWhiteSpace(cur) && Directory.Exists(cur))
+                    dlg.SelectedPath = cur;
+                else if (Directory.Exists(Program.ContainersDir))
+                    dlg.SelectedPath = Program.ContainersDir;
+
+                if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedPath))
+                {
+                    string picked = dlg.SelectedPath.Trim().TrimEnd('\\');
+                    string directCompose = LiTerEngine.FindComposeFile(picked);
+                    if (directCompose != null && !lockFolderName)
+                    {
+                        string parentDir = Path.GetDirectoryName(picked);
+                        string folderName = SanitizeName(Path.GetFileName(picked));
+                        if (!string.IsNullOrWhiteSpace(parentDir) && !string.IsNullOrWhiteSpace(folderName))
+                        {
+                            suppressManualDetect = true;
+                            try
+                            {
+                                if (txtWizRootDir != null) txtWizRootDir.Text = parentDir.TrimEnd('\\');
+                                if (txtManualRootDir != null) txtManualRootDir.Text = parentDir.TrimEnd('\\');
+                                if (txtWizName != null) txtWizName.Text = folderName;
+                                if (txtManualName != null) txtManualName.Text = folderName;
+                                string existing = File.ReadAllText(directCompose, Encoding.UTF8);
+                                txtManualYaml.Text = existing.Replace("\r\n", "\n").Replace("\n", Environment.NewLine);
+                                if (lblManualComposeNotice != null)
+                                {
+                                    lblManualComposeNotice.ForeColor = Theme.AccentGreen;
+                                    lblManualComposeNotice.Text = "✓ Ditemukan " + Path.GetFileName(directCompose) + " di folder ini — langsung digunakan!";
+                                }
+                            }
+                            finally { suppressManualDetect = false; }
+                            UpdateWizRootPreview();
+                            ValidateManualPorts();
+                            if (!isManual) ShowPage("manual");
+                            return;
+                        }
+                    }
+
+                    suppressManualDetect = true;
+                    try
+                    {
+                        if (txtWizRootDir != null) txtWizRootDir.Text = picked;
+                        if (txtManualRootDir != null) txtManualRootDir.Text = picked;
+                    }
+                    finally { suppressManualDetect = false; }
+                    UpdateWizRootPreview();
+                    TryDetectExistingCompose(isManual);
+                }
+            }
+        }
+
+        private void TryDetectExistingCompose(bool isManual)
+        {
+            if (editMode) return;
+            try
+            {
+                string root = GetSelectedRootDir(isManual);
+                string proj = SanitizeName(isManual ? txtManualName.Text : txtWizName.Text);
+                if (string.IsNullOrWhiteSpace(root) || string.IsNullOrWhiteSpace(proj)) return;
+                string targetDir = Path.Combine(root, proj);
+                string existingCompose = Directory.Exists(targetDir) ? LiTerEngine.FindComposeFile(targetDir) : null;
+                if (existingCompose != null)
+                {
+                    string content = File.ReadAllText(existingCompose, Encoding.UTF8);
+                    txtManualYaml.Text = content.Replace("\r\n", "\n").Replace("\n", Environment.NewLine);
+                    if (lblManualComposeNotice != null)
+                    {
+                        lblManualComposeNotice.ForeColor = Theme.AccentGreen;
+                        lblManualComposeNotice.Text = "✓ Ditemukan " + Path.GetFileName(existingCompose) + " di " + targetDir + " — langsung digunakan!";
+                    }
+                    ValidateManualPorts();
+                    if (!isManual) ShowPage("manual");
+                }
+                else if (lblManualComposeNotice != null)
+                {
+                    lblManualComposeNotice.ForeColor = Theme.AccentBlue;
+                    lblManualComposeNotice.Text = "DOCKER-COMPOSE.YML (Kosongkan untuk bikin file kosong default — bisa diisi manual pakai tool lain):";
+                }
+            }
+            catch { }
+        }
+
+        private bool IsAutoRunSelected(bool isManual)
+        {
+            ComboBox cb = isManual ? cmbManualStartupMode : cmbWizStartupMode;
+            return cb != null && cb.SelectedIndex == 1;
+        }
+
+        private string GetSelectedRootDir(bool isManual)
+        {
+            string raw = isManual
+                ? (txtManualRootDir != null ? txtManualRootDir.Text : "")
+                : (txtWizRootDir != null ? txtWizRootDir.Text : "");
+            if (string.IsNullOrWhiteSpace(raw)) return Program.ContainersDir;
+            return raw.Trim().TrimEnd('\\');
+        }
+
+        private bool ValidateRootDir(string rootDir)
+        {
+            if (string.IsNullOrWhiteSpace(rootDir) || rootDir.Length < 2 || rootDir[1] != ':' || !char.IsLetter(rootDir[0]))
+            {
+                MessageBox.Show("Root Folder harus berupa path lokal Windows yang valid (contoh: D:\\Projects atau " + Program.ContainersDir + ").",
+                    "Root Folder Tidak Valid", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+            return true;
+        }
+
+        private void UpdateWizRootPreview()
+        {
+            if (lblWizRootPreview == null) return;
+            string root = GetSelectedRootDir(false);
+            string proj = SanitizeName(txtWizName != null ? txtWizName.Text : "");
+            if (string.IsNullOrEmpty(proj)) proj = "<nama-project>";
+            lblWizRootPreview.Text = "Lokasi hasil: " + Path.Combine(root, proj) + "\\docker-compose.yml";
         }
 
         private static string SanitizeName(string raw)

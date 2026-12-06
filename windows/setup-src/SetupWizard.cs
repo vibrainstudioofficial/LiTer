@@ -14,15 +14,15 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyVersion("1.0.4.0")]
-[assembly: AssemblyFileVersion("1.0.4.0")]
+[assembly: AssemblyVersion("1.0.5.0")]
+[assembly: AssemblyFileVersion("1.0.5.0")]
 
 namespace LiTerWindows
 {
     internal static class SetupProgram
     {
         internal const string AppName = "LiTer";
-        internal const string AppVersion = "1.0.4";
+        internal const string AppVersion = "1.0.5";
         internal const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\LiTer";
         internal const string RunOnceRegPath = @"Software\Microsoft\Windows\CurrentVersion\RunOnce";
         internal const string RunOnceName = "LiTerSetupResume";

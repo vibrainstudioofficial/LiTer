@@ -26,7 +26,7 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIR = BASE_DIR / "web"
 DEFAULT_CONTAINERS_DIR = Path(os.environ.get("LITER_CONTAINERS_DIR", "/opt/liter/containers"))
 GITHUB_RELEASES_API = "https://api.github.com/repos/vibrainstudioofficial/LiTer/releases/latest"
-FALLBACK_VERSION = "1.0.4"
+FALLBACK_VERSION = "1.0.5"
 
 COMPOSE_FILENAMES = ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml")
 
@@ -55,6 +55,155 @@ def find_compose_file(folder: Path):
         if p.is_file():
             return p
     return None
+
+
+def _registry_file(containers_dir: Path) -> Path:
+    return containers_dir / ".liter-projects.json"
+
+
+def load_custom_projects(containers_dir: Path) -> dict:
+    reg = _registry_file(containers_dir)
+    if not reg.is_file():
+        return {}
+    try:
+        data = json.loads(reg.read_text(encoding="utf-8", errors="replace"))
+        if isinstance(data, dict):
+            return {str(k): str(v) for k, v in data.items() if k and v}
+    except Exception:
+        pass
+    return {}
+
+
+def save_custom_projects(containers_dir: Path, mapping: dict) -> None:
+    try:
+        containers_dir.mkdir(parents=True, exist_ok=True)
+        _registry_file(containers_dir).write_text(
+            json.dumps(mapping, indent=2, sort_keys=True), encoding="utf-8"
+        )
+    except Exception:
+        pass
+
+
+def register_custom_project(containers_dir: Path, name: str, proj_dir: Path) -> None:
+    mapping = load_custom_projects(containers_dir)
+    try:
+        is_default = proj_dir.resolve().parent == containers_dir.resolve()
+    except Exception:
+        is_default = False
+    if is_default:
+        if name in mapping:
+            del mapping[name]
+            save_custom_projects(containers_dir, mapping)
+        return
+    mapping[name] = str(proj_dir.resolve())
+    save_custom_projects(containers_dir, mapping)
+
+
+def _autorun_file(containers_dir: Path) -> Path:
+    return containers_dir / ".liter-autorun.json"
+
+
+def load_autorun_projects(containers_dir: Path) -> set:
+    f = _autorun_file(containers_dir)
+    if not f.is_file():
+        return set()
+    try:
+        data = json.loads(f.read_text(encoding="utf-8", errors="replace"))
+        if isinstance(data, list):
+            return {str(x).strip().lower() for x in data if str(x).strip()}
+    except Exception:
+        pass
+    return set()
+
+
+def save_autorun_projects(containers_dir: Path, names: set) -> None:
+    try:
+        containers_dir.mkdir(parents=True, exist_ok=True)
+        _autorun_file(containers_dir).write_text(
+            json.dumps(sorted(names), indent=2), encoding="utf-8"
+        )
+    except Exception:
+        pass
+
+
+def set_project_autorun(containers_dir: Path, name: str, enabled: bool, proj_dir: Path = None) -> None:
+    clean = sanitize_name(name)
+    if not clean:
+        return
+    names = load_autorun_projects(containers_dir)
+    if enabled:
+        names.add(clean)
+    else:
+        names.discard(clean)
+    save_autorun_projects(containers_dir, names)
+
+    target_dir = proj_dir if proj_dir is not None else resolve_project_dir(containers_dir, clean)
+    cf = find_compose_file(target_dir)
+    if cf and cf.is_file():
+        try:
+            yaml_text = cf.read_text(encoding="utf-8", errors="replace")
+            target_pol = "unless-stopped" if enabled else '"no"'
+            updated = re.sub(r"(?m)^(\s*restart\s*:\s*).*$", r"\g<1>" + target_pol, yaml_text)
+            if updated != yaml_text:
+                cf.write_text(updated, encoding="utf-8")
+        except Exception:
+            pass
+
+
+def start_autorun_projects(containers_dir: Path) -> None:
+    autorun = load_autorun_projects(containers_dir)
+    if not autorun:
+        return
+    ok, _ = ensure_docker_running(max_wait_sec=12)
+    if not ok:
+        return
+    compose = detect_compose_cmd()
+    for proj_name, entry in iter_all_project_dirs(containers_dir):
+        if proj_name.lower() not in autorun:
+            continue
+        if not find_compose_file(entry):
+            continue
+        add_log(f"Autorun: menyalakan project '{proj_name}'...")
+        run_cmd(compose + ["up", "-d"], cwd=entry, timeout=180)
+
+
+def unregister_custom_project(containers_dir: Path, name: str) -> None:
+    mapping = load_custom_projects(containers_dir)
+    if name in mapping:
+        del mapping[name]
+        save_custom_projects(containers_dir, mapping)
+    names = load_autorun_projects(containers_dir)
+    if name.lower() in names:
+        names.discard(name.lower())
+        save_autorun_projects(containers_dir, names)
+
+
+def resolve_project_dir(containers_dir: Path, name: str) -> Path:
+    mapping = load_custom_projects(containers_dir)
+    custom = mapping.get(name)
+    if custom:
+        p = Path(custom)
+        if p.is_dir():
+            return p
+    return containers_dir / name
+
+
+def iter_all_project_dirs(containers_dir: Path):
+    containers_dir.mkdir(parents=True, exist_ok=True)
+    seen = set()
+    for entry in sorted(containers_dir.iterdir()):
+        if not entry.is_dir() or entry.name.startswith("."):
+            continue
+        seen.add(entry.name.lower())
+        yield entry.name, entry
+    for name, raw_path in sorted(load_custom_projects(containers_dir).items()):
+        if name.lower() in seen:
+            continue
+        p = Path(raw_path)
+        if not p.is_dir():
+            continue
+        seen.add(name.lower())
+        yield name, p
 
 
 def detect_compose_cmd():
@@ -161,22 +310,19 @@ def get_host_listening_ports():
 
 def get_used_ports(containers_dir: Path, exclude_name: str = ""):
     used = {}
-    if containers_dir.exists():
-        for entry in sorted(containers_dir.iterdir()):
-            if not entry.is_dir() or entry.name.startswith("."):
-                continue
-            if exclude_name and entry.name.lower() == exclude_name.lower():
-                continue
-            cf = find_compose_file(entry)
-            if not cf:
-                continue
-            try:
-                text = cf.read_text(encoding="utf-8", errors="replace")
-                for p in parse_ports_from_yaml(text):
-                    if str(p) not in used:
-                        used[str(p)] = entry.name
-            except Exception:
-                pass
+    for proj_name, entry in iter_all_project_dirs(containers_dir):
+        if exclude_name and proj_name.lower() == exclude_name.lower():
+            continue
+        cf = find_compose_file(entry)
+        if not cf:
+            continue
+        try:
+            text = cf.read_text(encoding="utf-8", errors="replace")
+            for p in parse_ports_from_yaml(text):
+                if str(p) not in used:
+                    used[str(p)] = proj_name
+        except Exception:
+            pass
     for hp in get_host_listening_ports():
         if str(hp) not in used:
             used[str(hp)] = "Host OS"
@@ -194,11 +340,13 @@ def list_projects(containers_dir: Path, check_docker: bool = True):
     containers_dir.mkdir(parents=True, exist_ok=True)
     running_names = get_running_container_names() if check_docker else set()
     projects = []
+    default_resolved = containers_dir.resolve()
+    autorun_set = load_autorun_projects(containers_dir)
 
-    for entry in sorted(containers_dir.iterdir()):
-        if not entry.is_dir() or entry.name.startswith("."):
-            continue
-        name = entry.name
+    for name, entry in iter_all_project_dirs(containers_dir):
+        resolved_entry = entry.resolve()
+        is_custom = resolved_entry.parent != default_resolved
+        is_auto = name.lower() in autorun_set
         cf = find_compose_file(entry)
         if not cf:
             projects.append({
@@ -208,11 +356,29 @@ def list_projects(containers_dir: Path, check_docker: bool = True):
                 "images": [],
                 "ports": [],
                 "running": False,
-                "path": str(entry),
+                "autoRun": is_auto,
+                "path": str(resolved_entry),
+                "rootDir": str(resolved_entry.parent),
+                "customPath": is_custom,
             })
             continue
 
         yaml_text = cf.read_text(encoding="utf-8", errors="replace")
+        if not re.search(r"(?m)^\s*services\s*:", yaml_text):
+            projects.append({
+                "name": name,
+                "hasCompose": False,
+                "emptyCompose": True,
+                "composeFile": cf.name,
+                "images": [],
+                "ports": [],
+                "running": False,
+                "autoRun": is_auto,
+                "path": str(resolved_entry),
+                "rootDir": str(resolved_entry.parent),
+                "customPath": is_custom,
+            })
+            continue
         images = parse_images_from_yaml(yaml_text)
         ports = parse_ports_from_yaml(yaml_text)
         is_running = any(
@@ -228,7 +394,10 @@ def list_projects(containers_dir: Path, check_docker: bool = True):
             "images": images,
             "ports": ports,
             "running": is_running,
-            "path": str(entry),
+            "autoRun": is_auto,
+            "path": str(resolved_entry),
+            "rootDir": str(resolved_entry.parent),
+            "customPath": is_custom,
         })
 
     return projects
@@ -449,14 +618,28 @@ def set_autostart(enabled: bool):
     return ok_any, "\n".join(outputs).strip()
 
 
-def save_project(containers_dir: Path, name: str, yaml_text: str, create_helpers: dict):
+def save_project(containers_dir: Path, name: str, yaml_text: str, create_helpers: dict, root_dir: str = "", auto_run: bool = False):
     clean = sanitize_name(name)
     if not clean:
         raise ValueError("Invalid project name")
-    proj_dir = containers_dir / clean
+    raw_root = (root_dir or "").strip()
+    if raw_root:
+        base_root = Path(raw_root).expanduser()
+        if not base_root.is_absolute():
+            raise ValueError("Root folder harus berupa path absolut (contoh: /opt/liter/containers atau /home/user/projects)")
+        proj_dir = base_root.resolve() / clean
+    else:
+        proj_dir = containers_dir / clean
     proj_dir.mkdir(parents=True, exist_ok=True)
-    compose_path = proj_dir / "docker-compose.yml"
-    compose_path.write_text(yaml_text.replace("\r\n", "\n"), encoding="utf-8")
+    register_custom_project(containers_dir, clean, proj_dir)
+    existing_cf = find_compose_file(proj_dir)
+    normalized_yaml = (yaml_text or "").replace("\r\n", "\n")
+    if normalized_yaml.strip():
+        compose_path = existing_cf if existing_cf else (proj_dir / "docker-compose.yml")
+        compose_path.write_text(normalized_yaml, encoding="utf-8")
+    elif existing_cf is None:
+        (proj_dir / "docker-compose.yml").write_text("", encoding="utf-8")
+    set_project_autorun(containers_dir, clean, bool(auto_run), proj_dir=proj_dir)
 
     if create_helpers.get("nginx"):
         html_dir = proj_dir / "html"
@@ -498,8 +681,8 @@ def save_project(containers_dir: Path, name: str, yaml_text: str, create_helpers
     return proj_dir
 
 
-def start_build_job(containers_dir: Path, name: str, yaml_text: str, helpers: dict) -> str:
-    """Save project and run docker compose up -d asynchronously while streaming logs."""
+def start_build_job(containers_dir: Path, name: str, yaml_text: str, helpers: dict, root_dir: str = "", auto_run: bool = False) -> str:
+    """Save project and prepare/build containers without starting them (docker compose up --no-start)."""
     job_id = uuid.uuid4().hex[:12]
     with JOBS_LOCK:
         BUILD_JOBS[job_id] = {"done": False, "ok": False, "rc": None, "logs": []}
@@ -517,9 +700,16 @@ def start_build_job(containers_dir: Path, name: str, yaml_text: str, helpers: di
     def worker() -> None:
         rc = 1
         try:
-            append_job(f"[LiTer] Menyimpan {containers_dir}/{name}/docker-compose.yml ...")
-            proj_dir = save_project(containers_dir, name, yaml_text, helpers)
-            add_log(f"Project '{name}' disimpan di {proj_dir}/docker-compose.yml")
+            target_root = Path(root_dir).expanduser().resolve() if (root_dir or "").strip() else containers_dir
+            append_job(f"[LiTer] Menyimpan {target_root}/{name}/docker-compose.yml ...")
+            proj_dir = save_project(containers_dir, name, yaml_text, helpers, root_dir=root_dir, auto_run=auto_run)
+            add_log(f"Project '{name}' disimpan di {proj_dir}/docker-compose.yml (Mode: {'Autorun' if auto_run else 'Manual'})")
+
+            if not re.search(r"(?m)^\s*services\s*:", yaml_text or ""):
+                append_job("[LiTer] docker-compose.yml masih kosong — dilewati tahap docker compose build.")
+                append_job("[LiTer] Silakan isi docker-compose.yml secara manual pakai editor/tool lain, lalu tekan ▶ Run.")
+                rc = 0
+                return
 
             ok, err_msg = ensure_docker_running()
             if not ok:
@@ -527,9 +717,9 @@ def start_build_job(containers_dir: Path, name: str, yaml_text: str, helpers: di
                 add_log(f"Gagal menyalakan Docker untuk '{name}': {err_msg}")
                 return
 
-            cmd = detect_compose_cmd() + ["up", "-d"]
-            append_job(f"[LiTer] Menjalankan: {' '.join(cmd)}")
-            add_log(f"Menjalankan project '{name}' (docker compose up -d)...")
+            cmd = detect_compose_cmd() + ["up", "--no-start"]
+            append_job(f"[LiTer] Menjalankan: {' '.join(cmd)} (siapkan image & container tanpa menjalankan)")
+            add_log(f"Menyiapkan project '{name}' (docker compose up --no-start)...")
 
             proc = subprocess.Popen(
                 cmd,
@@ -545,7 +735,9 @@ def start_build_job(containers_dir: Path, name: str, yaml_text: str, helpers: di
                     if line:
                         append_job(line)
             rc = proc.wait(timeout=300)
-            add_log(f"Project '{name}' up selesai (exit={rc}).")
+            if rc == 0:
+                append_job(f"[LiTer] Selesai! Container dalam keadaan Stopped. Tekan tombol '▶ Run' di dashboard untuk menjalankannya.")
+            add_log(f"Project '{name}' build selesai (exit={rc}, belum dijalankan).")
         except Exception as exc:
             append_job(f"[ERROR] {exc}")
             rc = 1
@@ -615,6 +807,51 @@ class LiTerHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, {"used": get_used_ports(self.containers_dir, exclude)})
             return
 
+        if path == "/api/fs/check-compose":
+            raw_p = (qs.get("path") or [""])[0].strip()
+            if not raw_p:
+                self._send_json(200, {"exists": False})
+                return
+            try:
+                target = Path(raw_p).expanduser().resolve()
+                cf = find_compose_file(target) if target.is_dir() else None
+                if cf and cf.is_file():
+                    self._send_json(200, {
+                        "exists": True,
+                        "fileName": cf.name,
+                        "yaml": cf.read_text(encoding="utf-8", errors="replace"),
+                        "parent": str(target.parent),
+                        "folderName": target.name,
+                        "path": str(target),
+                    })
+                else:
+                    self._send_json(200, {"exists": False, "path": str(target)})
+            except Exception:
+                self._send_json(200, {"exists": False})
+            return
+
+        if path == "/api/fs/list":
+            raw_p = (qs.get("path") or [""])[0].strip()
+            target = Path(raw_p).expanduser() if raw_p else self.containers_dir
+            try:
+                if not target.is_absolute():
+                    target = self.containers_dir
+                resolved = target.resolve()
+                if not resolved.exists() or not resolved.is_dir():
+                    resolved = resolved.parent if resolved.parent.is_dir() else Path("/")
+                dirs = []
+                for child in sorted(resolved.iterdir(), key=lambda x: x.name.lower()):
+                    try:
+                        if child.is_dir() and not child.name.startswith("."):
+                            dirs.append({"name": child.name, "path": str(child)})
+                    except PermissionError:
+                        pass
+                parent = str(resolved.parent) if resolved.parent != resolved else ""
+                self._send_json(200, {"ok": True, "path": str(resolved), "parent": parent, "dirs": dirs})
+            except Exception as exc:
+                self._send_json(200, {"ok": False, "path": str(target), "parent": "/", "dirs": [], "error": str(exc)})
+            return
+
         if path == "/api/system/update-check":
             self._send_json(200, check_for_updates())
             return
@@ -641,13 +878,21 @@ class LiTerHandler(http.server.BaseHTTPRequestHandler):
         m = re.match(r"^/api/projects/([a-zA-Z0-9\-_]+)$", path)
         if m:
             name = sanitize_name(m.group(1))
-            proj_dir = self.containers_dir / name
+            proj_dir = resolve_project_dir(self.containers_dir, name)
             if not proj_dir.is_dir():
                 self._send_json(404, {"error": "Project not found"})
                 return
             cf = find_compose_file(proj_dir)
             yaml_text = cf.read_text(encoding="utf-8", errors="replace") if cf else ""
-            self._send_json(200, {"name": name, "hasCompose": cf is not None, "yaml": yaml_text})
+            resolved = proj_dir.resolve()
+            self._send_json(200, {
+                "name": name,
+                "hasCompose": cf is not None,
+                "yaml": yaml_text,
+                "path": str(resolved),
+                "rootDir": str(resolved.parent),
+                "autoRun": name.lower() in load_autorun_projects(self.containers_dir),
+            })
             return
 
         m_job = re.match(r"^/api/jobs/([a-f0-9]+)$", path)
@@ -665,7 +910,7 @@ class LiTerHandler(http.server.BaseHTTPRequestHandler):
         m_logs = re.match(r"^/api/projects/([a-zA-Z0-9\-_]+)/logs$", path)
         if m_logs:
             name = sanitize_name(m_logs.group(1))
-            proj_dir = self.containers_dir / name
+            proj_dir = resolve_project_dir(self.containers_dir, name)
             if not proj_dir.is_dir():
                 self._send_json(404, {"error": "Project not found"})
                 return
@@ -685,10 +930,15 @@ class LiTerHandler(http.server.BaseHTTPRequestHandler):
                 name = sanitize_name(body.get("name", ""))
                 yaml_text = body.get("yaml", "")
                 helpers = body.get("helpers") or {}
-                if not name or not yaml_text.strip():
-                    self._send_json(400, {"ok": False, "error": "Invalid project name or YAML"})
+                root_dir = (body.get("rootDir") or "").strip()
+                auto_run = bool(body.get("autoRun", False))
+                if not name:
+                    self._send_json(400, {"ok": False, "error": "Invalid project name"})
                     return
-                job_id = start_build_job(self.containers_dir, name, yaml_text, helpers)
+                if root_dir and not Path(root_dir).expanduser().is_absolute():
+                    self._send_json(400, {"ok": False, "error": "Root folder harus berupa path absolut (mis. /opt/liter/containers)"})
+                    return
+                job_id = start_build_job(self.containers_dir, name, yaml_text, helpers, root_dir=root_dir, auto_run=auto_run)
                 self._send_json(200, {"ok": True, "jobId": job_id, "name": name})
             except Exception as exc:
                 self._send_json(400, {"ok": False, "error": str(exc)})
@@ -701,9 +951,11 @@ class LiTerHandler(http.server.BaseHTTPRequestHandler):
                 yaml_text = body.get("yaml", "")
                 run_now = bool(body.get("run", False))
                 helpers = body.get("helpers") or {}
+                root_dir = (body.get("rootDir") or "").strip()
+                auto_run = bool(body.get("autoRun", False))
 
-                proj_dir = save_project(self.containers_dir, name, yaml_text, helpers)
-                add_log(f"Project '{name}' disimpan di {proj_dir}/docker-compose.yml")
+                proj_dir = save_project(self.containers_dir, name, yaml_text, helpers, root_dir=root_dir, auto_run=auto_run)
+                add_log(f"Project '{name}' disimpan di {proj_dir}/docker-compose.yml (Mode: {'Autorun' if auto_run else 'Manual'})")
 
                 cmd_out = ""
                 rc = 0
@@ -722,11 +974,25 @@ class LiTerHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(400, {"ok": False, "error": str(exc)})
             return
 
+        m_autorun = re.match(r"^/api/projects/([a-zA-Z0-9\-_]+)/autorun$", path)
+        if m_autorun:
+            name = sanitize_name(m_autorun.group(1))
+            proj_dir = resolve_project_dir(self.containers_dir, name)
+            if not proj_dir.is_dir():
+                self._send_json(404, {"ok": False, "error": "Project not found"})
+                return
+            body = self._read_json()
+            enabled = bool(body.get("autorun", False))
+            set_project_autorun(self.containers_dir, name, enabled, proj_dir=proj_dir)
+            add_log(f"Mode startup project '{name}' diubah ke {'Autorun' if enabled else 'Manual'}.")
+            self._send_json(200, {"ok": True, "autoRun": enabled})
+            return
+
         m_action = re.match(r"^/api/projects/([a-zA-Z0-9\-_]+)/(up|down|restart|pull)$", path)
         if m_action:
             name = sanitize_name(m_action.group(1))
             action = m_action.group(2)
-            proj_dir = self.containers_dir / name
+            proj_dir = resolve_project_dir(self.containers_dir, name)
             if not proj_dir.is_dir():
                 self._send_json(404, {"ok": False, "error": "Project not found"})
                 return
@@ -803,14 +1069,16 @@ class LiTerHandler(http.server.BaseHTTPRequestHandler):
             self.send_error(404, "Not found")
             return
         name = sanitize_name(m.group(1))
-        proj_dir = self.containers_dir / name
+        proj_dir = resolve_project_dir(self.containers_dir, name)
         if not proj_dir.is_dir():
+            unregister_custom_project(self.containers_dir, name)
             self._send_json(404, {"ok": False, "error": "Project not found"})
             return
 
         if find_compose_file(proj_dir):
             run_cmd(detect_compose_cmd() + ["down", "-v"], cwd=proj_dir, timeout=60)
         shutil.rmtree(proj_dir, ignore_errors=True)
+        unregister_custom_project(self.containers_dir, name)
         add_log(f"Project '{name}' dihapus dari {proj_dir}")
         self._send_json(200, {"ok": True})
 
@@ -833,6 +1101,7 @@ def main():
     LiTerHandler.listen_port = args.port
 
     add_log(f"LiTer Homelab aktif di http://{args.host}:{args.port} (containers: {containers_dir})")
+    threading.Thread(target=start_autorun_projects, args=(containers_dir,), daemon=True).start()
     server = ThreadingHTTPServer((args.host, args.port), LiTerHandler)
     print(f"[LiTer] Homelab Dashboard listening on http://{args.host}:{args.port} (containers={containers_dir})", flush=True)
     try:

@@ -1,6 +1,7 @@
 // LiTer — Linux Terminal for Windows (Alpine WSL2 + Native Docker Engine)
 // Single-file standalone Dashboard GUI + CLI manager. License: GNU GPLv3.
 
+using Microsoft.Win32;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -15,16 +16,17 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-[assembly: AssemblyVersion("1.0.4.0")]
-[assembly: AssemblyFileVersion("1.0.4.0")]
+[assembly: AssemblyVersion("1.0.5.0")]
+[assembly: AssemblyFileVersion("1.0.5.0")]
 
 namespace LiTerWindows
 {
     internal static class Program
     {
-        internal const string AppVersion = "1.0.4";
-        internal const string DistroName = "LiTer";
-        internal const string TaskName = "LiTer-Docker-Autostart";
+        internal const string AppVersion = "1.0.5";
+        internal const string BaseDistroName = "LiTer";
+        internal static string DistroName = BaseDistroName;
+        internal static string TaskName { get { return DistroName + "-Docker-Autostart"; } }
         internal const string FallbackAlpineUrl =
             "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/alpine-minirootfs-3.21.3-x86_64.tar.gz";
 
@@ -39,6 +41,9 @@ namespace LiTerWindows
         internal static readonly string OllamaModelsDir = Path.Combine(OllamaDir, "models");
         internal static readonly string OllamaPidFile = Path.Combine(OllamaDir, "ollama.pid");
         internal static readonly string SettingsIniPath = Path.Combine(DataDir, "liter-settings.ini");
+        internal static readonly string ProjectsRegistryPath = Path.Combine(DataDir, "projects-registry.tsv");
+        internal static readonly string ProjectAutorunPath = Path.Combine(DataDir, "project-autorun.txt");
+        internal static readonly string InstanceIniPath = Path.Combine(WslDir, "liter-instance.ini");
         internal static string ModeLabel { get { return IsPortable ? "Portable" : "Installed (Setup)"; } }
 
         private static bool DetectPortableMode()
@@ -108,6 +113,7 @@ namespace LiTerWindows
             // CLI mode when arguments are passed (e.g. LiTer.exe stop / status / autostart on)
             if (args.Length > 0)
             {
+                LiTerEngine.EnsureWslBasePathSynced(null);
                 return RunCli(args);
             }
 
@@ -125,7 +131,11 @@ namespace LiTerWindows
                 switch (cmd)
                 {
                     case "boot":
-                        if (LiTerEngine.IsDistroInstalled()) LiTerEngine.StartDockerEngine();
+                        if (LiTerEngine.IsDistroInstalled())
+                        {
+                            LiTerEngine.StartDockerEngine();
+                            LiTerEngine.StartAutorunStacks(msg => Console.WriteLine(msg));
+                        }
                         if (OllamaEngine.IsInstalled() && OllamaEngine.LoadSettings().AutoSyncWithLiTer)
                         {
                             string omsg;
@@ -256,7 +266,11 @@ namespace LiTerWindows
         private ModernButton btnOpenContainers;
         private ModernButton btnDockerPs;
         private ModernButton btnStopVm;
+        private ModernButton btnExitApp;
         private ModernButton btnRefresh;
+        private NotifyIcon trayIcon;
+        private bool isExplicitExit;
+        private bool shownMinimizeHint;
 
         // Settings controls
         private CheckBox chkSidebarAutostart;
@@ -267,6 +281,7 @@ namespace LiTerWindows
         private ModernButton btnUpdateSidebar;
         private ModernButton btnInstall;
         private ModernButton btnUninstall;
+        private ModernButton btnScanWsl;
 
         // Container Manager controls (Modern Dark DataGridView)
         private DataGridView gridStacks;
@@ -274,7 +289,9 @@ namespace LiTerWindows
         private ModernButton btnStackEdit;
         private ModernButton btnStackRun;
         private ModernButton btnStackStop;
+        private ModernButton btnStackTerminal;
         private ModernButton btnStackBrowser;
+        private ModernButton btnStackAutoRun;
         private ModernButton btnStackDelete;
 
         // Mini log on Dashboard + Full log on Console tab
@@ -307,6 +324,7 @@ namespace LiTerWindows
             Directory.CreateDirectory(Program.ContainersDir);
 
             BuildUi();
+            SetupTrayIcon();
             liveStatusTimer = new System.Windows.Forms.Timer { Interval = 7000 };
             liveStatusTimer.Tick += async (s, e) =>
             {
@@ -314,11 +332,54 @@ namespace LiTerWindows
                 await RefreshStatusAsync(true);
             };
             HandleCreated += (s, e) => NativeUi.ApplyDarkTitleBar(Handle);
+            FormClosing += (s, e) =>
+            {
+                if (!isExplicitExit && e.CloseReason == CloseReason.UserClosing)
+                {
+                    e.Cancel = true;
+                    WindowState = FormWindowState.Minimized;
+                    if (!shownMinimizeHint && trayIcon != null)
+                    {
+                        shownMinimizeHint = true;
+                        try
+                        {
+                            trayIcon.ShowBalloonTip(
+                                2500,
+                                "LiTer berjalan di latar belakang",
+                                "Tombol Close meminimize LiTer. Gunakan tombol 'Exit' atau klik kanan ikon tray untuk keluar & mematikan Docker + WSL.",
+                                ToolTipIcon.Info);
+                        }
+                        catch { }
+                    }
+                }
+            };
             Shown += async (s, e) =>
             {
                 NativeUi.ApplyDarkTitleBar(Handle);
+                var preScan = await Task.Run(() => LiTerEngine.ScanSystemWslState());
+                if (preScan != null && preScan.HasFindings)
+                {
+                    using (var detModal = new WslDetectionModalForm(preScan, AppendLog))
+                    {
+                        detModal.ShowDialog(this);
+                    }
+                }
+                await Task.Run(() => LiTerEngine.EnsureWslBasePathSynced(AppendLog));
                 await RefreshStatusAsync(false);
                 liveStatusTimer.Start();
+
+                if (isInstalled)
+                {
+                    AppendLog("Memulai WSL2, Docker Engine, dan container Autorun...");
+                    await Task.Run(() =>
+                    {
+                        string msg = LiTerEngine.StartDockerEngine();
+                        AppendLog(msg);
+                        LiTerEngine.StartAutorunStacks(AppendLog);
+                    });
+                    await RefreshStatusAsync(true);
+                }
+
                 if (OllamaEngine.IsInstalled() && OllamaEngine.LoadSettings().AutoSyncWithLiTer)
                 {
                     await Task.Run(() =>
@@ -336,6 +397,7 @@ namespace LiTerWindows
                 if (liveStatusTimer != null) liveStatusTimer.Stop();
                 if (ollamaCts != null) ollamaCts.Cancel();
                 if (ollamaPullCts != null) ollamaPullCts.Cancel();
+                if (trayIcon != null) { trayIcon.Visible = false; trayIcon.Dispose(); trayIcon = null; }
             };
         }
 
@@ -397,7 +459,7 @@ namespace LiTerWindows
             var engineCard = new RoundedPanel
             {
                 Dock = DockStyle.Bottom,
-                Height = 194,
+                Height = 236,
                 FillColor = Theme.BgCard,
                 BorderColor = Theme.BorderSubtle,
                 Padding = new Padding(12, 10, 12, 10)
@@ -421,12 +483,17 @@ namespace LiTerWindows
 
             btnOpenTerminal = MakeModernBtn(">_  Open Terminal", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentGreen, 196, 34);
             btnOpenTerminal.Font = new Font("Consolas", 9f, FontStyle.Bold);
-            btnOpenTerminal.Location = new Point(12, 78);
+            btnOpenTerminal.Location = new Point(12, 76);
             btnOpenTerminal.Click += async (s, e) => await OnOpenTerminalAsync();
 
             btnStopVm = MakeModernBtn("⏹  Stop All (0 MB)", Color.FromArgb(52, 36, 22), Color.FromArgb(72, 48, 28), Theme.AccentAmber, 196, 34);
-            btnStopVm.Location = new Point(12, 120);
+            btnStopVm.Location = new Point(12, 116);
             btnStopVm.Click += async (s, e) => await OnStopVmAsync();
+
+            btnExitApp = MakeModernBtn("⏻  Exit (Stop WSL & Docker)", Color.FromArgb(58, 26, 34), Color.FromArgb(84, 34, 46), Theme.AccentRed, 196, 34);
+            btnExitApp.Font = new Font("Segoe UI", 8.6f, FontStyle.Bold);
+            btnExitApp.Location = new Point(12, 156);
+            btnExitApp.Click += async (s, e) => await OnExitAppAsync();
 
             chkSidebarAutostart = new CheckBox
             {
@@ -435,7 +502,7 @@ namespace LiTerWindows
                 ForeColor = Theme.TextMuted,
                 BackColor = Theme.BgCard,
                 Font = new Font("Segoe UI", 8.1f, FontStyle.Bold),
-                Location = new Point(14, 161),
+                Location = new Point(14, 198),
                 Size = new Size(194, 24),
                 Cursor = Cursors.Hand
             };
@@ -444,7 +511,7 @@ namespace LiTerWindows
                 if (!suppressAutostartEvent) await OnSetAutostartAsync(chkSidebarAutostart.Checked);
             };
 
-            engineCard.Controls.AddRange(new Control[] { lblSidebarStatus, btnStartAll, btnOpenTerminal, btnStopVm, chkSidebarAutostart });
+            engineCard.Controls.AddRange(new Control[] { lblSidebarStatus, btnStartAll, btnOpenTerminal, btnStopVm, btnExitApp, chkSidebarAutostart });
             sidebar.Controls.AddRange(new Control[] { lblBrand, lblTag, navDashboard, navOllama, navConsole, navSettings, btnUpdateSidebar, engineCard });
 
             // 2. Right Main Content Container
@@ -593,19 +660,28 @@ namespace LiTerWindows
             btnStackRun.Margin = new Padding(0, 0, 8, 0);
             btnStackRun.Click += async (s, e) => await OnRunStackAsync();
 
-            btnStackStop = MakeModernBtn("⏹ Stop", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentAmber, 84, 32);
+            btnStackStop = MakeModernBtn("⏹ Stop", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentAmber, 80, 32);
             btnStackStop.Margin = new Padding(0, 0, 8, 0);
             btnStackStop.Click += async (s, e) => await OnStopStackAsync();
 
-            btnStackBrowser = MakeModernBtn("🌐 Open", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentBlue, 92, 32);
+            btnStackTerminal = MakeModernBtn(">_ Term", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentGreen, 88, 32);
+            btnStackTerminal.Font = new Font("Consolas", 8.8f, FontStyle.Bold);
+            btnStackTerminal.Margin = new Padding(0, 0, 8, 0);
+            btnStackTerminal.Click += async (s, e) => await OnOpenStackTerminalAsync();
+
+            btnStackBrowser = MakeModernBtn("🌐 Open", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentBlue, 84, 32);
             btnStackBrowser.Margin = new Padding(0, 0, 8, 0);
             btnStackBrowser.Click += async (s, e) => await OnOpenStackBrowserAsync();
 
-            btnStackDelete = MakeModernBtn("🗑 Hapus", Color.FromArgb(58, 26, 34), Color.FromArgb(80, 34, 44), Theme.AccentRed, 96, 32);
+            btnStackAutoRun = MakeModernBtn("⚡ Auto/Manual", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentPurple, 124, 32);
+            btnStackAutoRun.Margin = new Padding(0, 0, 8, 0);
+            btnStackAutoRun.Click += async (s, e) => await OnToggleStackAutoRunAsync();
+
+            btnStackDelete = MakeModernBtn("🗑 Hapus", Color.FromArgb(58, 26, 34), Color.FromArgb(80, 34, 44), Theme.AccentRed, 88, 32);
             btnStackDelete.Click += async (s, e) => await OnDeleteStackAsync();
 
             projToolbar.Controls.AddRange(new Control[] {
-                btnStackAdd, btnStackEdit, btnStackRun, btnStackStop, btnStackBrowser, btnStackDelete
+                btnStackAdd, btnStackEdit, btnStackRun, btnStackStop, btnStackTerminal, btnStackBrowser, btnStackAutoRun, btnStackDelete
             });
 
             gridStacks = CreateModernDarkGrid();
@@ -1101,9 +1177,13 @@ namespace LiTerWindows
             btnInstall.Click += async (s, e) => await OnInstallAsync();
 
             btnUninstall = MakeModernBtn("🗑  Uninstall LiTer", Color.FromArgb(62, 26, 34), Color.FromArgb(88, 36, 46), Theme.AccentRed, 155, 36);
+            btnUninstall.Margin = new Padding(0, 0, 10, 0);
             btnUninstall.Click += async (s, e) => await OnUninstallAsync();
 
-            row2.Controls.AddRange(new Control[] { btnInstall, btnUninstall });
+            btnScanWsl = MakeModernBtn("🔍  Cek WSL & LiTer Lain", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentBlue, 195, 36);
+            btnScanWsl.Click += async (s, e) => await OnManualScanWslAsync();
+
+            row2.Controls.AddRange(new Control[] { btnInstall, btnUninstall, btnScanWsl });
             cardDanger.Controls.AddRange(new Control[] { lblDanger, lblDangerHint, row2 });
 
             page.Controls.Add(cardDanger);
@@ -1295,8 +1375,12 @@ namespace LiTerWindows
             btnStackEdit.Enabled = !state;
             btnStackRun.Enabled = !state;
             btnStackStop.Enabled = !state && isInstalled;
+            if (btnStackTerminal != null) btnStackTerminal.Enabled = !state;
             btnStackBrowser.Enabled = !state;
+            if (btnStackAutoRun != null) btnStackAutoRun.Enabled = !state;
             btnStackDelete.Enabled = !state;
+            if (btnScanWsl != null) btnScanWsl.Enabled = !state;
+            if (btnExitApp != null) btnExitApp.Enabled = !state;
             if (btnOllamaStart != null)
             {
                 bool olInst = OllamaEngine.IsInstalled();
@@ -1401,7 +1485,7 @@ namespace LiTerWindows
             {
                 sigBuilder.Append(st.Name).Append('|').Append(st.Image).Append('|')
                     .Append(st.PortsDisplay).Append('|').Append(st.HasCompose).Append('|')
-                    .Append(st.IsRunning).Append(';');
+                    .Append(st.IsRunning).Append('|').Append(st.AutoRun).Append('|').Append(st.FolderPath).Append(';');
             }
             string sig = sigBuilder.ToString();
             if (sig == lastGridSignature && gridStacks.Rows.Count == stacks.Count)
@@ -1421,19 +1505,27 @@ namespace LiTerWindows
 
             foreach (var st in stacks)
             {
+                string modeTag = st.AutoRun ? " [Autorun]" : " [Manual]";
                 string statusText = !st.HasCompose
                     ? "○ Empty Project"
-                    : (st.IsRunning ? "● Running" : "○ Stopped");
+                    : ((st.IsRunning ? "● Running" : "○ Stopped") + modeTag);
+
+                bool isCustomLoc = !LiTerEngine.IsInDefaultContainersDir(st.FolderPath);
+                string imgDisplay = st.HasCompose
+                    ? (isCustomLoc ? st.Image + "  •  📁 " + st.FolderPath : st.Image)
+                    : (isCustomLoc ? "(Empty Project — 📁 " + st.FolderPath + ")" : "(Empty Project — klik Edit untuk pilih modul)");
 
                 int idx = gridStacks.Rows.Add(
                     st.Name,
-                    st.HasCompose ? st.Image : "(Empty Project — klik Edit untuk pilih modul)",
+                    imgDisplay,
                     string.IsNullOrEmpty(st.PortsDisplay) ? "—" : st.PortsDisplay,
                     statusText
                 );
 
                 var row = gridStacks.Rows[idx];
                 row.Tag = st;
+                row.Cells[0].ToolTipText = st.FolderPath;
+                row.Cells[1].ToolTipText = st.FolderPath;
                 row.Cells[3].Style.ForeColor = !st.HasCompose
                     ? Theme.AccentAmber
                     : (st.IsRunning ? Theme.AccentGreen : Theme.TextMuted);
@@ -1469,20 +1561,13 @@ namespace LiTerWindows
                 if (modal.ShowDialog(this) != DialogResult.OK) return;
                 if (modal.BuildAlreadyCompleted)
                 {
-                    AppendLog("Project '" + modal.StackName + "' dibuat & dijalankan via modal.");
+                    AppendLog("Project '" + modal.StackName + "' dibuat & di-build via modal (" + modal.ProjectFolderPath + "). Tekan ▶ Run untuk menjalankan.");
                     await RefreshStatusAsync();
                     return;
                 }
-                LiTerEngine.SaveStack(modal.StackName, modal.ComposeYaml, modal.HasNginx, modal.HasPhp, modal.HasSqlite, modal.HasAppFolder);
-                AppendLog("Project '" + modal.StackName + "' dibuat di containers\\" + modal.StackName + "\\docker-compose.yml");
-                if (modal.RunAfterSave)
-                {
-                    await RunStackByNameAsync(modal.StackName);
-                }
-                else
-                {
-                    await RefreshStatusAsync();
-                }
+                string savedDir = LiTerEngine.SaveStack(modal.StackName, modal.ComposeYaml, modal.HasNginx, modal.HasPhp, modal.HasSqlite, modal.HasAppFolder, modal.ProjectRootDir, modal.AutoRunOnStart);
+                AppendLog("Project '" + modal.StackName + "' dibuat di " + Path.Combine(savedDir, "docker-compose.yml") + " (Mode: " + (modal.AutoRunOnStart ? "Autorun" : "Manual") + ").");
+                await RefreshStatusAsync();
             }
         }
 
@@ -1494,25 +1579,19 @@ namespace LiTerWindows
             string existingYaml = composeFile != null ? File.ReadAllText(composeFile) : null;
             var usedPorts = LiTerEngine.GetUsedPortsByStacks(st.Name);
 
-            using (var modal = new ContainerModalForm(st.Name, existingYaml, usedPorts))
+            string existingRootDir = Path.GetDirectoryName(st.FolderPath);
+            using (var modal = new ContainerModalForm(st.Name, existingYaml, usedPorts, null, existingRootDir, st.AutoRun))
             {
                 if (modal.ShowDialog(this) != DialogResult.OK) return;
                 if (modal.BuildAlreadyCompleted)
                 {
-                    AppendLog("Project '" + modal.StackName + "' diperbarui & dijalankan via modal.");
+                    AppendLog("Project '" + modal.StackName + "' diperbarui & di-build via modal (" + modal.ProjectFolderPath + "). Tekan ▶ Run untuk menjalankan.");
                     await RefreshStatusAsync();
                     return;
                 }
-                LiTerEngine.SaveStack(modal.StackName, modal.ComposeYaml, modal.HasNginx, modal.HasPhp, modal.HasSqlite, modal.HasAppFolder);
-                AppendLog("Project '" + modal.StackName + "' diperbarui.");
-                if (modal.RunAfterSave)
-                {
-                    await RunStackByNameAsync(modal.StackName);
-                }
-                else
-                {
-                    await RefreshStatusAsync();
-                }
+                string savedDir = LiTerEngine.SaveStack(modal.StackName, modal.ComposeYaml, modal.HasNginx, modal.HasPhp, modal.HasSqlite, modal.HasAppFolder, modal.ProjectRootDir, modal.AutoRunOnStart);
+                AppendLog("Project '" + modal.StackName + "' diperbarui (" + savedDir + ", Mode: " + (modal.AutoRunOnStart ? "Autorun" : "Manual") + ").");
+                await RefreshStatusAsync();
             }
         }
 
@@ -1530,10 +1609,10 @@ namespace LiTerWindows
                 if (ans == DialogResult.Yes) await OnEditStackAsync();
                 return;
             }
-            await RunStackByNameAsync(st.Name);
+            await RunStackByNameAsync(st.Name, st.FolderPath);
         }
 
-        private async Task RunStackByNameAsync(string stackName)
+        private async Task RunStackByNameAsync(string stackName, string folderPath = null)
         {
             if (!isInstalled)
             {
@@ -1556,7 +1635,7 @@ namespace LiTerWindows
                 }
                 int rc = await Task.Run(() =>
                 {
-                    int upRc = LiTerEngine.ComposeUp(stackName, AppendLog);
+                    int upRc = LiTerEngine.ComposeUp(stackName, AppendLog, folderPath);
                     if (upRc == 0 && hostPort > 0)
                         LiTerEngine.WaitForHttpReady(hostPort, 30, AppendLog);
                     return upRc;
@@ -1584,7 +1663,7 @@ namespace LiTerWindows
             AppendLog("Menghentikan stack '" + st.Name + "' (docker compose down)...");
             try
             {
-                await Task.Run(() => LiTerEngine.ComposeDown(st.Name, false, AppendLog));
+                await Task.Run(() => LiTerEngine.ComposeDown(st.Name, false, AppendLog, st.FolderPath));
                 AppendLog("Stack '" + st.Name + "' dihentikan.");
             }
             catch (Exception ex)
@@ -1629,6 +1708,65 @@ namespace LiTerWindows
             Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
         }
 
+        private async Task OnOpenStackTerminalAsync()
+        {
+            var st = GetSelectedStack();
+            if (st == null) return;
+            if (!isInstalled)
+            {
+                await OnInstallAsync();
+                if (!isInstalled) return;
+            }
+            AppendLog("Membuka terminal Linux LiTer di folder project: " + st.FolderPath + " ...");
+            try
+            {
+                LiTerEngine.OpenTerminal(st.FolderPath);
+            }
+            catch (Exception ex)
+            {
+                AppendLog("ERROR membuka terminal project: " + ex.Message);
+            }
+        }
+
+        private async Task OnManualScanWslAsync()
+        {
+            SetBusy(true);
+            try
+            {
+                var scan = await Task.Run(() => LiTerEngine.ScanSystemWslState());
+                SetBusy(false);
+                if (!scan.HasFindings)
+                {
+                    MessageBox.Show(
+                        "Sistem bersih! Tidak ditemukan proses LiTer lain, registrasi WSL sampah, atau konflik Docker Desktop.",
+                        "Cek WSL & LiTer Lain",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Information);
+                    return;
+                }
+                using (var modal = new WslDetectionModalForm(scan, AppendLog))
+                {
+                    modal.ShowDialog(this);
+                }
+                await Task.Run(() => LiTerEngine.EnsureWslBasePathSynced(AppendLog));
+                await RefreshStatusAsync();
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+        }
+
+        private async Task OnToggleStackAutoRunAsync()
+        {
+            var st = GetSelectedStack();
+            if (st == null) return;
+            bool next = !st.AutoRun;
+            LiTerEngine.SetProjectAutoRun(st.Name, next, st.FolderPath);
+            AppendLog("Mode startup project '" + st.Name + "' diubah ke: " + (next ? "Autorun (otomatis jalan saat LiTer aktif)" : "Manual (jalankan lewat tombol ▶ Run)"));
+            await RefreshStatusAsync(true);
+        }
+
         private async Task OnDeleteStackAsync()
         {
             var st = GetSelectedStack();
@@ -1645,12 +1783,13 @@ namespace LiTerWindows
             {
                 await Task.Run(() =>
                 {
-                    if (isInstalled) LiTerEngine.ComposeDown(st.Name, true, AppendLog);
+                    if (isInstalled) LiTerEngine.ComposeDown(st.Name, true, AppendLog, st.FolderPath);
                     if (Directory.Exists(st.FolderPath))
                     {
                         Directory.Delete(st.FolderPath, true);
                         AppendLog("Folder stack dihapus: " + st.FolderPath);
                     }
+                    LiTerEngine.UnregisterCustomProject(st.Name);
                 });
             }
             catch (Exception ex)
@@ -1677,6 +1816,8 @@ namespace LiTerWindows
             {
                 string msg = await Task.Run(() => LiTerEngine.StartDockerEngine());
                 AppendLog(msg);
+
+                await Task.Run(() => LiTerEngine.StartAutorunStacks(AppendLog));
 
                 if (OllamaEngine.IsInstalled() && OllamaEngine.LoadSettings().AutoSyncWithLiTer)
                 {
@@ -1798,6 +1939,60 @@ namespace LiTerWindows
                 SetBusy(false);
             }
             await RefreshStatusAsync();
+        }
+
+        private void SetupTrayIcon()
+        {
+            try
+            {
+                var menu = new ContextMenuStrip();
+                menu.Items.Add("Buka Dashboard LiTer", null, (s, e) => RestoreFromTray());
+                menu.Items.Add("▶ Start All", null, async (s, e) => { RestoreFromTray(); await OnStartAllAsync(); });
+                menu.Items.Add("⏹ Stop All (0 MB)", null, async (s, e) => await OnStopVmAsync());
+                menu.Items.Add(new ToolStripSeparator());
+                menu.Items.Add("⏻ Exit LiTer (Matikan Docker & WSL)", null, async (s, e) => await OnExitAppAsync());
+
+                trayIcon = new NotifyIcon
+                {
+                    Icon = Icon ?? SystemIcons.Application,
+                    Text = "LiTer — Linux Terminal & Docker",
+                    ContextMenuStrip = menu,
+                    Visible = true
+                };
+                trayIcon.DoubleClick += (s, e) => RestoreFromTray();
+            }
+            catch { }
+        }
+
+        private void RestoreFromTray()
+        {
+            Show();
+            if (WindowState == FormWindowState.Minimized)
+                WindowState = FormWindowState.Normal;
+            Activate();
+            BringToFront();
+        }
+
+        private async Task OnExitAppAsync()
+        {
+            if (isExplicitExit) return;
+            isExplicitExit = true;
+            SetBusy(true);
+            AppendLog("Keluar dari LiTer — menghentikan Ollama, Docker & WSL2 (0 MB RAM)...");
+            try
+            {
+                await Task.Run(() =>
+                {
+                    OllamaEngine.StopServer(AppendLog);
+                    LiTerEngine.StopDistro(AppendLog);
+                });
+            }
+            catch { }
+            finally
+            {
+                if (trayIcon != null) { trayIcon.Visible = false; trayIcon.Dispose(); trayIcon = null; }
+            }
+            Application.Exit();
         }
 
         private async Task OnStopVmAsync()
@@ -2293,6 +2488,7 @@ namespace LiTerWindows
                         UseShellExecute = true
                     });
                 }
+                isExplicitExit = true;
                 Application.Exit();
             }
             catch (Exception ex)
@@ -2388,6 +2584,7 @@ namespace LiTerWindows
         public string PortsDisplay;
         public bool HasCompose;
         public bool IsRunning;
+        public bool AutoRun;
         public string FolderPath;
     }
 
@@ -2414,13 +2611,178 @@ namespace LiTerWindows
             return null;
         }
 
-        public static Dictionary<int, string> GetUsedPortsByStacks(string excludeStackName)
+        public static bool IsInDefaultContainersDir(string folderPath)
         {
-            var map = new Dictionary<int, string>();
+            if (string.IsNullOrWhiteSpace(folderPath)) return true;
+            try
+            {
+                string parent = Path.GetFullPath(Path.GetDirectoryName(folderPath.TrimEnd('\\')) ?? "").TrimEnd('\\');
+                string defDir = Path.GetFullPath(Program.ContainersDir).TrimEnd('\\');
+                return string.Equals(parent, defDir, StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return true; }
+        }
+
+        public static Dictionary<string, string> LoadCustomProjects()
+        {
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                if (!File.Exists(Program.ProjectsRegistryPath)) return map;
+                foreach (string raw in File.ReadAllLines(Program.ProjectsRegistryPath, Encoding.UTF8))
+                {
+                    string line = raw.Trim();
+                    if (line.Length == 0 || line.StartsWith("#")) continue;
+                    int tab = line.IndexOf('\t');
+                    if (tab <= 0) continue;
+                    string name = line.Substring(0, tab).Trim();
+                    string path = line.Substring(tab + 1).Trim();
+                    if (!string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(path))
+                        map[name] = path;
+                }
+            }
+            catch { }
+            return map;
+        }
+
+        public static void SaveCustomProjects(Dictionary<string, string> map)
+        {
+            try
+            {
+                Directory.CreateDirectory(Program.DataDir);
+                var sb = new StringBuilder();
+                sb.AppendLine("# LiTer Custom Project Locations (name<TAB>fullPath)");
+                foreach (var kv in map)
+                {
+                    if (!string.IsNullOrWhiteSpace(kv.Key) && !string.IsNullOrWhiteSpace(kv.Value))
+                        sb.Append(kv.Key).Append('\t').AppendLine(kv.Value);
+                }
+                File.WriteAllText(Program.ProjectsRegistryPath, sb.ToString(), new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        public static void RegisterCustomProject(string stackName, string fullFolderPath)
+        {
+            if (string.IsNullOrWhiteSpace(stackName) || string.IsNullOrWhiteSpace(fullFolderPath)) return;
+            var map = LoadCustomProjects();
+            string normPath = Path.GetFullPath(fullFolderPath).TrimEnd('\\');
+            if (IsInDefaultContainersDir(normPath))
+            {
+                if (map.Remove(stackName)) SaveCustomProjects(map);
+                return;
+            }
+            map[stackName] = normPath;
+            SaveCustomProjects(map);
+        }
+
+        public static HashSet<string> LoadAutorunProjects()
+        {
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                if (!File.Exists(Program.ProjectAutorunPath)) return set;
+                foreach (string raw in File.ReadAllLines(Program.ProjectAutorunPath, Encoding.UTF8))
+                {
+                    string line = raw.Trim();
+                    if (line.Length > 0 && !line.StartsWith("#"))
+                        set.Add(line);
+                }
+            }
+            catch { }
+            return set;
+        }
+
+        public static void SaveAutorunProjects(HashSet<string> set)
+        {
+            try
+            {
+                Directory.CreateDirectory(Program.DataDir);
+                var sb = new StringBuilder();
+                sb.AppendLine("# LiTer Autorun Projects (1 project name per line)");
+                foreach (string name in set)
+                {
+                    if (!string.IsNullOrWhiteSpace(name)) sb.AppendLine(name.Trim());
+                }
+                File.WriteAllText(Program.ProjectAutorunPath, sb.ToString(), new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        public static void SetProjectAutoRun(string stackName, bool autoRun, string folderPath = null)
+        {
+            if (string.IsNullOrWhiteSpace(stackName)) return;
+            var set = LoadAutorunProjects();
+            if (autoRun) set.Add(stackName.Trim());
+            else set.Remove(stackName.Trim());
+            SaveAutorunProjects(set);
+
+            // Sync restart policy inside docker-compose.yml so dockerd respects Manual vs Autorun
+            try
+            {
+                string dir = ResolveStackFolder(stackName, folderPath);
+                string cf = FindComposeFile(dir);
+                if (cf != null && File.Exists(cf))
+                {
+                    string yaml = File.ReadAllText(cf, Encoding.UTF8);
+                    string targetPol = autoRun ? "unless-stopped" : "\"no\"";
+                    string updated = Regex.Replace(yaml, @"(?m)^(\s*restart\s*:\s*).*$", "$1" + targetPol);
+                    if (updated != yaml)
+                        File.WriteAllText(cf, updated, new UTF8Encoding(false));
+                }
+            }
+            catch { }
+        }
+
+        public static void UnregisterCustomProject(string stackName)
+        {
+            if (string.IsNullOrWhiteSpace(stackName)) return;
+            var map = LoadCustomProjects();
+            if (map.Remove(stackName)) SaveCustomProjects(map);
+            var ar = LoadAutorunProjects();
+            if (ar.Remove(stackName)) SaveAutorunProjects(ar);
+        }
+
+        public static string ResolveStackFolder(string stackName, string explicitFolderPath = null)
+        {
+            if (!string.IsNullOrWhiteSpace(explicitFolderPath))
+                return Path.GetFullPath(explicitFolderPath).TrimEnd('\\');
+            var map = LoadCustomProjects();
+            string customPath;
+            if (map.TryGetValue(stackName, out customPath) && Directory.Exists(customPath))
+                return customPath;
+            return Path.Combine(Program.ContainersDir, stackName);
+        }
+
+        private static List<KeyValuePair<string, string>> GetAllProjectFolders()
+        {
+            var list = new List<KeyValuePair<string, string>>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             Directory.CreateDirectory(Program.ContainersDir);
             foreach (string dir in Directory.GetDirectories(Program.ContainersDir))
             {
                 string name = Path.GetFileName(dir);
+                if (string.IsNullOrEmpty(name) || name.StartsWith(".")) continue;
+                seen.Add(name);
+                list.Add(new KeyValuePair<string, string>(name, dir));
+            }
+            foreach (var kv in LoadCustomProjects())
+            {
+                if (seen.Contains(kv.Key)) continue;
+                if (!Directory.Exists(kv.Value)) continue;
+                seen.Add(kv.Key);
+                list.Add(new KeyValuePair<string, string>(kv.Key, kv.Value));
+            }
+            return list;
+        }
+
+        public static Dictionary<int, string> GetUsedPortsByStacks(string excludeStackName)
+        {
+            var map = new Dictionary<int, string>();
+            foreach (var entry in GetAllProjectFolders())
+            {
+                string name = entry.Key;
+                string dir = entry.Value;
                 if (!string.IsNullOrEmpty(excludeStackName) &&
                     name.Equals(excludeStackName, StringComparison.OrdinalIgnoreCase))
                     continue;
@@ -2483,10 +2845,12 @@ namespace LiTerWindows
                 }
             }
 
-            foreach (string dir in Directory.GetDirectories(Program.ContainersDir))
+            var autorunSet = LoadAutorunProjects();
+            foreach (var entry in GetAllProjectFolders())
             {
-                string name = Path.GetFileName(dir);
-                if (name.StartsWith(".")) continue;
+                string name = entry.Key;
+                string dir = entry.Value;
+                bool isAuto = autorunSet.Contains(name);
 
                 string composePath = FindComposeFile(dir);
                 if (composePath == null)
@@ -2499,12 +2863,28 @@ namespace LiTerWindows
                         PortsDisplay = "—",
                         HasCompose = false,
                         IsRunning = false,
+                        AutoRun = isAuto,
                         FolderPath = dir
                     });
                     continue;
                 }
 
                 string yaml = File.ReadAllText(composePath);
+                if (!Regex.IsMatch(yaml ?? "", @"(?m)^\s*services\s*:"))
+                {
+                    result.Add(new StackInfo
+                    {
+                        Name = name,
+                        Image = "(docker-compose.yml kosong — isi manual)",
+                        HostPort = 0,
+                        PortsDisplay = "—",
+                        HasCompose = false,
+                        IsRunning = false,
+                        AutoRun = isAuto,
+                        FolderPath = dir
+                    });
+                    continue;
+                }
 
                 var images = new List<string>();
                 foreach (Match im in Regex.Matches(yaml, @"image:\s*([^\s#]+)"))
@@ -2551,24 +2931,41 @@ namespace LiTerWindows
                     PortsDisplay = ports.Count > 0 ? string.Join(", ", ports.ToArray()) : "—",
                     HasCompose = true,
                     IsRunning = running,
+                    AutoRun = isAuto,
                     FolderPath = dir
                 });
             }
             return result;
         }
 
-        public static void SaveStack(
+        public static string SaveStack(
             string stackName,
             string composeYaml,
             bool createDefaultNginxHtml,
             bool createDefaultPhpIndex,
             bool createDefaultSqliteFile,
-            bool createAppDir)
+            bool createAppDir,
+            string customRootDir = null,
+            bool autoRun = false)
         {
-            string stackDir = Path.Combine(Program.ContainersDir, stackName);
+            string baseRoot = string.IsNullOrWhiteSpace(customRootDir)
+                ? Program.ContainersDir
+                : Path.GetFullPath(customRootDir.Trim()).TrimEnd('\\');
+            string stackDir = Path.Combine(baseRoot, stackName);
             Directory.CreateDirectory(stackDir);
-            File.WriteAllText(Path.Combine(stackDir, "docker-compose.yml"),
-                composeYaml.Replace("\r\n", "\n"), new UTF8Encoding(false));
+            RegisterCustomProject(stackName, stackDir);
+            string existingCompose = FindComposeFile(stackDir);
+            string normalizedYaml = (composeYaml ?? "").Replace("\r\n", "\n");
+            if (!string.IsNullOrWhiteSpace(normalizedYaml))
+            {
+                string targetFile = existingCompose ?? Path.Combine(stackDir, "docker-compose.yml");
+                File.WriteAllText(targetFile, normalizedYaml, new UTF8Encoding(false));
+            }
+            else if (existingCompose == null)
+            {
+                File.WriteAllText(Path.Combine(stackDir, "docker-compose.yml"), "", new UTF8Encoding(false));
+            }
+            SetProjectAutoRun(stackName, autoRun, stackDir);
 
             if (createDefaultNginxHtml)
             {
@@ -2616,9 +3013,10 @@ namespace LiTerWindows
                     File.WriteAllBytes(dbPath, new byte[0]);
                 }
             }
+            return stackDir;
         }
 
-        public static int ComposeUp(string stackName, Action<string> log)
+        public static int ComposeBuildOnly(string stackName, Action<string> log, string folderPath = null)
         {
             EnsureContainersLink();
             string ver = EnsureDockerReady(18);
@@ -2628,14 +3026,42 @@ namespace LiTerWindows
                 Log(log, "Docker Engine gagal siap dalam 18 detik." + (string.IsNullOrWhiteSpace(errTail) ? "" : " Log: " + errTail.Trim()));
                 return 1;
             }
-            string wslDir = Program.ToWslPath(Path.Combine(Program.ContainersDir, stackName));
+            string wslDir = Program.ToWslPath(ResolveStackFolder(stackName, folderPath));
+            return RunProcessStream("wsl.exe",
+                "-d " + Program.DistroName + " -- /bin/sh -c \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; cd '" + wslDir + "' && docker compose up --no-start\"", log);
+        }
+
+        public static void StartAutorunStacks(Action<string> log)
+        {
+            var autorun = LoadAutorunProjects();
+            if (autorun.Count == 0) return;
+            foreach (var entry in GetAllProjectFolders())
+            {
+                if (!autorun.Contains(entry.Key)) continue;
+                if (FindComposeFile(entry.Value) == null) continue;
+                Log(log, "Autorun: menyalakan project '" + entry.Key + "'...");
+                ComposeUp(entry.Key, log, entry.Value);
+            }
+        }
+
+        public static int ComposeUp(string stackName, Action<string> log, string folderPath = null)
+        {
+            EnsureContainersLink();
+            string ver = EnsureDockerReady(18);
+            if (string.IsNullOrWhiteSpace(ver))
+            {
+                string errTail = RunProcessCapture("wsl.exe", "-d " + Program.DistroName + " -- /bin/sh -c \"tail -n 10 /var/log/dockerd.log 2>/dev/null\"");
+                Log(log, "Docker Engine gagal siap dalam 18 detik." + (string.IsNullOrWhiteSpace(errTail) ? "" : " Log: " + errTail.Trim()));
+                return 1;
+            }
+            string wslDir = Program.ToWslPath(ResolveStackFolder(stackName, folderPath));
             return RunProcessStream("wsl.exe",
                 "-d " + Program.DistroName + " -- /bin/sh -c \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; cd '" + wslDir + "' && docker compose up -d\"", log);
         }
 
-        public static int ComposeDown(string stackName, bool removeVolumes, Action<string> log)
+        public static int ComposeDown(string stackName, bool removeVolumes, Action<string> log, string folderPath = null)
         {
-            string wslDir = Program.ToWslPath(Path.Combine(Program.ContainersDir, stackName));
+            string wslDir = Program.ToWslPath(ResolveStackFolder(stackName, folderPath));
             string flags = removeVolumes ? "down -v" : "down";
             return RunProcessStream("wsl.exe",
                 "-d " + Program.DistroName + " -- /bin/sh -c \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; cd '" + wslDir + "' && docker compose " + flags + "\"", log);
@@ -2763,6 +3189,26 @@ namespace LiTerWindows
         {
             // Self-heal existing installs via stdin (no outer shell quoting) so dockerd passes --host-gateway-ip dynamically
             const string repairScript = @"#!/bin/sh
+if ! grep -q 'options=""metadata""' /etc/wsl.conf 2>/dev/null; then
+cat > /etc/wsl.conf <<'EOF'
+[boot]
+command=""/usr/local/bin/liter-boot.sh""
+
+[automount]
+enabled=true
+options=""metadata""
+
+[network]
+hostname=liter
+
+[interop]
+enabled=true
+appendWindowsPath=true
+EOF
+fi
+if [ ! -f /etc/liter-release ]; then
+    echo ""LITER_MANAGED=1"" > /etc/liter-release
+fi
 if ! grep -q -- '--host-gateway-ip=\$WIN_GW' /usr/local/bin/liter-boot.sh 2>/dev/null; then
 cat > /usr/local/bin/liter-boot.sh <<'EOF'
 #!/bin/sh
@@ -2828,8 +3274,386 @@ fi
             return null;
         }
 
+        private static string LoadOrCreateInstanceId()
+        {
+            try
+            {
+                if (File.Exists(Program.InstanceIniPath))
+                {
+                    foreach (string raw in File.ReadAllLines(Program.InstanceIniPath, Encoding.UTF8))
+                    {
+                        string line = raw.Trim();
+                        if (line.StartsWith("InstanceId=", StringComparison.OrdinalIgnoreCase))
+                        {
+                            string v = line.Substring("InstanceId=".Length).Trim();
+                            if (!string.IsNullOrEmpty(v)) return v;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return ComputeShortPathHash(Path.GetFullPath(Program.WslDir) + "|" + DateTime.UtcNow.Ticks);
+        }
+
+        private static void SaveLocalInstanceIni(string instanceId, string distroName)
+        {
+            try
+            {
+                Directory.CreateDirectory(Program.WslDir);
+                var sb = new StringBuilder();
+                sb.AppendLine("InstanceId=" + instanceId);
+                sb.AppendLine("DistroName=" + distroName);
+                sb.AppendLine("Mode=" + (Program.IsPortable ? "portable" : "setup"));
+                sb.AppendLine("Version=" + Program.AppVersion);
+                File.WriteAllText(Program.InstanceIniPath, sb.ToString(), new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        private static void TagWslRegistryDistro(string distroName, string instanceId)
+        {
+            try
+            {
+                using (var lxss = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Lxss", false))
+                {
+                    if (lxss == null) return;
+                    foreach (string subName in lxss.GetSubKeyNames())
+                    {
+                        using (var sub = lxss.OpenSubKey(subName, true))
+                        {
+                            if (sub == null) continue;
+                            string name = Convert.ToString(sub.GetValue("DistributionName") ?? "").Trim();
+                            if (!string.Equals(name, distroName, StringComparison.OrdinalIgnoreCase)) continue;
+                            sub.SetValue("LiTerManaged", "1", RegistryValueKind.String);
+                            sub.SetValue("LiTerInstanceId", instanceId ?? "", RegistryValueKind.String);
+                            sub.SetValue("LiTerMode", Program.IsPortable ? "portable" : "setup", RegistryValueKind.String);
+                            sub.SetValue("LiTerVersion", Program.AppVersion, RegistryValueKind.String);
+                            break;
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        public static SystemWslScanResult ScanSystemWslState()
+        {
+            var res = new SystemWslScanResult();
+            string localWslDir = Path.GetFullPath(Program.WslDir).TrimEnd('\\');
+            int myPid = Process.GetCurrentProcess().Id;
+
+            // 1. Detect other running LiTer processes
+            try
+            {
+                foreach (var p in Process.GetProcesses())
+                {
+                    try
+                    {
+                        if (p.Id == myPid) continue;
+                        string pname = p.ProcessName ?? "";
+                        if (!pname.StartsWith("LiTer", StringComparison.OrdinalIgnoreCase)) continue;
+                        string path = "";
+                        try { path = p.MainModule != null ? p.MainModule.FileName : pname + ".exe"; } catch { path = pname + ".exe"; }
+                        res.OtherProcesses.Add(new OtherLiTerProcess { Pid = p.Id, ExePath = path });
+                    }
+                    catch { }
+                    finally { p.Dispose(); }
+                }
+            }
+            catch { }
+
+            // 2. Check running WSL distros & Docker Desktop
+            int runRc;
+            string runningRaw = RunProcessStdout("wsl.exe", "-l --running -q", out runRc);
+            if (ContainsLine(runningRaw, "docker-desktop"))
+                res.DockerDesktopRunning = true;
+            try
+            {
+                if (Process.GetProcessesByName("Docker Desktop").Length > 0)
+                    res.DockerDesktopRunning = true;
+            }
+            catch { }
+
+            // 3. Scan HKCU\...\Lxss for other LiTer distros (by LiTerManaged=1 or prefix "LiTer")
+            try
+            {
+                using (var lxss = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Lxss", false))
+                {
+                    if (lxss != null)
+                    {
+                        foreach (string subName in lxss.GetSubKeyNames())
+                        {
+                            try
+                            {
+                                using (var sub = lxss.OpenSubKey(subName, false))
+                                {
+                                    if (sub == null) continue;
+                                    string name = Convert.ToString(sub.GetValue("DistributionName") ?? "").Trim();
+                                    if (string.IsNullOrEmpty(name)) continue;
+                                    bool managed = Convert.ToString(sub.GetValue("LiTerManaged") ?? "") == "1";
+                                    if (!managed && !name.StartsWith(Program.BaseDistroName, StringComparison.OrdinalIgnoreCase))
+                                        continue;
+
+                                    string rawBase = Convert.ToString(sub.GetValue("BasePath") ?? "").Trim();
+                                    string cleanBase = (rawBase.StartsWith(@"\\?\", StringComparison.Ordinal) ? rawBase.Substring(4) : rawBase).TrimEnd('\\');
+                                    bool isCurrent = string.Equals(cleanBase, localWslDir, StringComparison.OrdinalIgnoreCase);
+                                    if (isCurrent) continue;
+
+                                    string vhdx = string.IsNullOrEmpty(cleanBase) ? "" : Path.Combine(cleanBase, "ext4.vhdx");
+                                    bool exists = !string.IsNullOrEmpty(vhdx) && File.Exists(vhdx);
+                                    string szText = "—";
+                                    if (exists)
+                                    {
+                                        try
+                                        {
+                                            double mb = new FileInfo(vhdx).Length / (1024.0 * 1024.0);
+                                            szText = mb >= 1024.0 ? string.Format("{0:F2} GB", mb / 1024.0) : string.Format("{0:F0} MB", mb);
+                                        }
+                                        catch { }
+                                    }
+
+                                    res.OtherLiTerDistros.Add(new WslDistroEntry
+                                    {
+                                        Name = name,
+                                        BasePath = cleanBase,
+                                        InstanceId = Convert.ToString(sub.GetValue("LiTerInstanceId") ?? ""),
+                                        Mode = Convert.ToString(sub.GetValue("LiTerMode") ?? ""),
+                                        IsLiTerManaged = managed,
+                                        IsCurrentFolder = false,
+                                        IsRunning = ContainsLine(runningRaw, name),
+                                        VhdxExists = exists,
+                                        VhdxSizeText = szText
+                                    });
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            return res;
+        }
+
+        public static void StopDockerDesktop(Action<string> log)
+        {
+            Log(log, "Menghentikan Docker Desktop & WSL docker-desktop...");
+            RunProcessCapture("wsl.exe", "--terminate docker-desktop");
+            RunProcessCapture("wsl.exe", "--terminate docker-desktop-data");
+            try
+            {
+                foreach (var p in Process.GetProcessesByName("Docker Desktop"))
+                {
+                    try { p.Kill(); } catch { }
+                    finally { p.Dispose(); }
+                }
+            }
+            catch { }
+        }
+
+        public static void RemoveOtherDistro(WslDistroEntry entry, Action<string> log)
+        {
+            if (entry == null || string.IsNullOrEmpty(entry.Name)) return;
+            Log(log, "Membersihkan distro WSL2 '" + entry.Name + "' (folder containers\\ tetap aman)...");
+            RunProcessCapture("wsl.exe", "--terminate " + entry.Name);
+            RunProcessCapture("wsl.exe", "--unregister " + entry.Name);
+        }
+
+        public static string AcquireOtherDistro(WslDistroEntry entry, Action<string> log)
+        {
+            if (entry == null || !entry.VhdxExists || string.IsNullOrEmpty(entry.BasePath))
+                return "File ext4.vhdx sumber tidak ditemukan.";
+
+            string srcVhdx = Path.Combine(entry.BasePath, "ext4.vhdx");
+            string dstDir = Path.GetFullPath(Program.WslDir).TrimEnd('\\');
+            string dstVhdx = Path.Combine(dstDir, "ext4.vhdx");
+
+            try
+            {
+                Log(log, "Menghentikan distro '" + entry.Name + "' sebelum akuisisi...");
+                RunProcessCapture("wsl.exe", "--terminate " + entry.Name);
+                if (IsDistroRegisteredInWsl(Program.DistroName))
+                    RunProcessCapture("wsl.exe", "--terminate " + Program.DistroName);
+
+                Directory.CreateDirectory(dstDir);
+                if (File.Exists(dstVhdx))
+                {
+                    string bak = dstVhdx + ".bak";
+                    if (File.Exists(bak)) File.Delete(bak);
+                    File.Move(dstVhdx, bak);
+                }
+
+                // Copy first BEFORE unregister so data is never lost even if unregister deletes source
+                Log(log, "Menyalin ext4.vhdx dari " + srcVhdx + " ke " + dstVhdx + " ...");
+                File.Copy(srcVhdx, dstVhdx, true);
+
+                // Copy custom project registry & autorun list from old folder if present and not yet here
+                string oldDataDir = Path.GetDirectoryName(entry.BasePath);
+                if (!string.IsNullOrEmpty(oldDataDir))
+                {
+                    string oldReg = Path.Combine(oldDataDir, "projects-registry.tsv");
+                    if (File.Exists(oldReg) && !File.Exists(Program.ProjectsRegistryPath))
+                        try { File.Copy(oldReg, Program.ProjectsRegistryPath, false); } catch { }
+                    string oldAuto = Path.Combine(oldDataDir, "project-autorun.txt");
+                    if (File.Exists(oldAuto) && !File.Exists(Program.ProjectAutorunPath))
+                        try { File.Copy(oldAuto, Program.ProjectAutorunPath, false); } catch { }
+                }
+
+                // Now safe to unregister old distro
+                Log(log, "Melepas registrasi WSL lama '" + entry.Name + "'...");
+                RunProcessCapture("wsl.exe", "--unregister " + entry.Name);
+
+                Program.DistroName = Program.BaseDistroName;
+                if (IsDistroRegisteredInWsl(Program.DistroName))
+                    RunProcessCapture("wsl.exe", "--unregister " + Program.DistroName);
+
+                Log(log, "Menghubungkan '" + Program.DistroName + "' ke " + dstVhdx + " ...");
+                int rc;
+                string outMsg = RunProcessStdout("wsl.exe", "--import-in-place " + Program.DistroName + " \"" + dstVhdx + "\"", out rc);
+                if (rc != 0)
+                    return "wsl --import-in-place gagal: " + outMsg;
+
+                string instId = string.IsNullOrEmpty(entry.InstanceId) ? LoadOrCreateInstanceId() : entry.InstanceId;
+                SaveLocalInstanceIni(instId, Program.DistroName);
+                TagWslRegistryDistro(Program.DistroName, instId);
+                EnsureContainersLink();
+                Log(log, "Akuisisi selesai! Distro '" + Program.DistroName + "' aktif di " + dstDir);
+                return null;
+            }
+            catch (Exception ex)
+            {
+                return ex.Message;
+            }
+        }
+
+        private static string ComputeShortPathHash(string path)
+        {
+            uint hash = 2166136261;
+            string norm = (path ?? "").Trim().ToLowerInvariant();
+            for (int i = 0; i < norm.Length; i++)
+            {
+                hash ^= norm[i];
+                hash *= 16777619;
+            }
+            return (hash & 0xFFFFFF).ToString("X6");
+        }
+
+        private static Dictionary<string, string> ReadWslRegistryDistros()
+        {
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                using (var lxss = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Lxss", false))
+                {
+                    if (lxss == null) return map;
+                    foreach (string subName in lxss.GetSubKeyNames())
+                    {
+                        try
+                        {
+                            using (var sub = lxss.OpenSubKey(subName, false))
+                            {
+                                if (sub == null) continue;
+                                string name = Convert.ToString(sub.GetValue("DistributionName") ?? "").Trim();
+                                string rawBase = Convert.ToString(sub.GetValue("BasePath") ?? "").Trim();
+                                if (string.IsNullOrEmpty(name)) continue;
+                                string cleanBase = (rawBase.StartsWith(@"\\?\", StringComparison.Ordinal) ? rawBase.Substring(4) : rawBase).TrimEnd('\\');
+                                map[name] = cleanBase;
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+            return map;
+        }
+
+        public static void EnsureWslBasePathSynced(Action<string> log = null)
+        {
+            string localWslDir = Path.GetFullPath(Program.WslDir).TrimEnd('\\');
+            string localVhdx = Path.Combine(localWslDir, "ext4.vhdx");
+            bool hasLocalVhdx = File.Exists(localVhdx);
+
+            var regDistros = ReadWslRegistryDistros();
+
+            // 1. If ANY registered LiTer* distro already points to this exact localWslDir, adopt it!
+            foreach (var kv in regDistros)
+            {
+                if (!kv.Key.StartsWith(Program.BaseDistroName, StringComparison.OrdinalIgnoreCase)) continue;
+                if (string.Equals(kv.Value, localWslDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    Program.DistroName = kv.Key;
+                    if (!hasLocalVhdx)
+                    {
+                        // Stale registration pointing here without ext4.vhdx -> unregister cleanly
+                        Log(log, "Registrasi WSL2 '" + kv.Key + "' tidak memiliki ext4.vhdx — membersihkan registrasi lama...");
+                        RunProcessCapture("wsl.exe", "--unregister " + kv.Key);
+                    }
+                    return;
+                }
+            }
+
+            // 2. Check if default "LiTer" distro exists in registry at a DIFFERENT path
+            string existingBase;
+            if (regDistros.TryGetValue(Program.BaseDistroName, out existingBase))
+            {
+                bool oldVhdxExists = !string.IsNullOrWhiteSpace(existingBase) &&
+                    File.Exists(Path.Combine(existingBase, "ext4.vhdx"));
+
+                if (!oldVhdxExists)
+                {
+                    // Stale/moved registration (causes ERROR_PATH_NOT_FOUND!) -> safe to unregister via official WSL API
+                    Log(log, "Registrasi WSL2 lama '" + Program.BaseDistroName + "' menunjuk ke path yang sudah tidak ada (" + existingBase + "). Membersihkan...");
+                    RunProcessCapture("wsl.exe", "--unregister " + Program.BaseDistroName);
+                    Program.DistroName = Program.BaseDistroName;
+                }
+                else
+                {
+                    // Another active LiTer copy still lives at existingBase -> use a unique per-folder distro name so both coexist safely!
+                    Program.DistroName = Program.BaseDistroName + "-" + ComputeShortPathHash(localWslDir);
+                    Log(log, "Mode Portable dinamis: memakai nama distro '" + Program.DistroName + "' untuk folder ini (tidak mengganggu '" + Program.BaseDistroName + "' di " + existingBase + ").");
+                }
+            }
+            else
+            {
+                Program.DistroName = Program.BaseDistroName;
+            }
+
+            // 3. If local wsl\ext4.vhdx already exists here, attach it via official wsl --import-in-place!
+            if (hasLocalVhdx && !IsDistroRegisteredInWsl(Program.DistroName))
+            {
+                Log(log, "Menemukan wsl\\ext4.vhdx di folder ini — mendaftarkan '" + Program.DistroName + "' ke WSL2...");
+                int rc;
+                string outMsg = RunProcessStdout("wsl.exe", "--import-in-place " + Program.DistroName + " \"" + localVhdx + "\"", out rc);
+                if (rc == 0)
+                {
+                    string instId = LoadOrCreateInstanceId();
+                    SaveLocalInstanceIni(instId, Program.DistroName);
+                    TagWslRegistryDistro(Program.DistroName, instId);
+                    Log(log, "Distro '" + Program.DistroName + "' berhasil terhubung ke " + localVhdx);
+                }
+                else if (!string.IsNullOrWhiteSpace(outMsg))
+                    Log(log, "Peringatan import-in-place: " + outMsg.Trim());
+            }
+            else if (hasLocalVhdx && IsDistroRegisteredInWsl(Program.DistroName))
+            {
+                string instId = LoadOrCreateInstanceId();
+                SaveLocalInstanceIni(instId, Program.DistroName);
+                TagWslRegistryDistro(Program.DistroName, instId);
+            }
+        }
+
+        private static bool IsDistroRegisteredInWsl(string distroName)
+        {
+            int rc;
+            string list = RunProcessStdout("wsl.exe", "-l -q", out rc);
+            return rc == 0 && ContainsLine(list, distroName);
+        }
+
         public static string StartDockerEngine()
         {
+            EnsureWslBasePathSynced();
             EnsureContainersLink();
             string ver = EnsureDockerReady(15);
             if (!string.IsNullOrWhiteSpace(ver))
@@ -2848,17 +3672,24 @@ fi
                 " -- /bin/sh -c \"ln -sfn '" + wslContainers + "' /containers && ln -sfn '" + wslContainers + "' /root/containers\"");
         }
 
-        public static void OpenTerminal()
+        public static void OpenTerminal(string targetWinDir = null)
         {
+            EnsureWslBasePathSynced();
             EnsureContainersLink();
-            string wslContainers = Program.ToWslPath(Program.ContainersDir);
+            string winDir = !string.IsNullOrWhiteSpace(targetWinDir) && Directory.Exists(targetWinDir)
+                ? targetWinDir
+                : Program.ContainersDir;
+            string wslDir = Program.ToWslPath(winDir);
+            string title = !string.IsNullOrWhiteSpace(targetWinDir)
+                ? "LiTer - " + Path.GetFileName(winDir.TrimEnd('\\'))
+                : "LiTer - Linux Terminal";
             string wt = FindInPath("wt.exe");
             if (!string.IsNullOrEmpty(wt))
             {
                 Process.Start(new ProcessStartInfo
                 {
                     FileName = wt,
-                    Arguments = "--title \"LiTer - Linux Terminal\" --tabColor \"#121216\" wsl.exe -d " + Program.DistroName + " --cd \"" + wslContainers + "\"",
+                    Arguments = "--title \"" + title + "\" --tabColor \"#121216\" wsl.exe -d " + Program.DistroName + " --cd \"" + wslDir + "\"",
                     UseShellExecute = true
                 });
             }
@@ -2867,7 +3698,7 @@ fi
                 Process.Start(new ProcessStartInfo
                 {
                     FileName = "wsl.exe",
-                    Arguments = "-d " + Program.DistroName + " --cd \"" + wslContainers + "\"",
+                    Arguments = "-d " + Program.DistroName + " --cd \"" + wslDir + "\"",
                     UseShellExecute = true
                 });
             }
@@ -2879,11 +3710,17 @@ fi
                 throw new InvalidOperationException(
                     "wsl.exe tidak ditemukan. Aktifkan WSL2 dulu lewat PowerShell Administrator: 'wsl --install --no-distribution' lalu restart PC.");
 
+            EnsureWslBasePathSynced(log);
             if (IsDistroInstalled())
             {
                 if (!force) return;
                 Log(log, "Menghapus distro lama '" + Program.DistroName + "'...");
                 RunProcessCapture("wsl.exe", "--terminate " + Program.DistroName);
+                RunProcessCapture("wsl.exe", "--unregister " + Program.DistroName);
+            }
+            else if (IsDistroRegisteredInWsl(Program.DistroName))
+            {
+                Log(log, "Membersihkan registrasi WSL2 lama '" + Program.DistroName + "' sebelum install baru...");
                 RunProcessCapture("wsl.exe", "--unregister " + Program.DistroName);
             }
 
@@ -2927,6 +3764,9 @@ fi
 
             EnsureContainersLink();
             EnsureWslConfig(log);
+            string newInstId = LoadOrCreateInstanceId();
+            SaveLocalInstanceIni(newInstId, Program.DistroName);
+            TagWslRegistryDistro(Program.DistroName, newInstId);
 
             Log(log, "Me-restart distro untuk mengaktifkan autostart dockerd...");
             RunProcessCapture("wsl.exe", "--terminate " + Program.DistroName);
@@ -3026,6 +3866,8 @@ fi
 
         public static bool IsDistroInstalled()
         {
+            string localVhdx = Path.Combine(Program.WslDir, "ext4.vhdx");
+            if (!File.Exists(localVhdx)) return false;
             return ContainsLine(RunProcessCapture("wsl.exe", "-l -q"), Program.DistroName);
         }
 
