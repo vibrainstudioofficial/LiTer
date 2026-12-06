@@ -1459,8 +1459,8 @@ namespace LiTerWindows
                 }
             }
             primaryHttpPort = 0;
-            Match pm = Regex.Match(yaml, @"""?(\d+):\d+""?");
-            if (pm.Success) int.TryParse(pm.Groups[1].Value, out primaryHttpPort);
+            var manualParsedPorts = LiTerEngine.ExtractComposeHostPorts(yaml, GetManualProjectDir());
+            if (manualParsedPorts.Count > 0) primaryHttpPort = manualParsedPorts[0];
 
             string rootDir = GetSelectedRootDir(true);
             if (!ValidateRootDir(rootDir)) return;
@@ -1728,13 +1728,25 @@ namespace LiTerWindows
             return p;
         }
 
+        private string GetManualProjectDir()
+        {
+            try
+            {
+                string root = GetSelectedRootDir(true);
+                string proj = SanitizeName(txtManualName != null ? txtManualName.Text : "");
+                if (!string.IsNullOrWhiteSpace(root) && !string.IsNullOrWhiteSpace(proj))
+                    return Path.Combine(root, proj);
+            }
+            catch { }
+            return null;
+        }
+
         private List<string> ValidateManualPorts()
         {
             var conflicts = new List<string>();
-            foreach (Match pm in Regex.Matches(txtManualYaml.Text ?? "", @"""?(\d+):\d+""?"))
+            foreach (int p in LiTerEngine.ExtractComposeHostPorts(txtManualYaml.Text ?? "", GetManualProjectDir()))
             {
-                int p;
-                if (int.TryParse(pm.Groups[1].Value, out p) && usedPorts.ContainsKey(p))
+                if (usedPorts.ContainsKey(p))
                     conflicts.Add(FormatPortConflict(p, null, usedPorts[p]));
             }
             if (conflicts.Count > 0)

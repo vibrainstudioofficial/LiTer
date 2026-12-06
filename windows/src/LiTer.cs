@@ -2776,6 +2776,234 @@ namespace LiTerWindows
             return list;
         }
 
+        private sealed class RunningContainerInfo
+        {
+            public string Name;
+            public string PortsRaw;
+            public string ComposeProject;
+            public string WorkingDir;
+        }
+
+        private static Dictionary<string, string> LoadDotEnv(string projectDir)
+        {
+            var env = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (string.IsNullOrWhiteSpace(projectDir)) return env;
+            try
+            {
+                string envPath = Path.Combine(projectDir, ".env");
+                if (!File.Exists(envPath)) return env;
+                foreach (string rawLine in File.ReadAllLines(envPath))
+                {
+                    string line = (rawLine ?? "").Trim();
+                    if (line.Length == 0 || line.StartsWith("#")) continue;
+                    if (line.StartsWith("export ", StringComparison.Ordinal))
+                        line = line.Substring(7).Trim();
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string key = line.Substring(0, eq).Trim();
+                    if (key.Length == 0) continue;
+                    string val = line.Substring(eq + 1).Trim();
+                    if (val.Length >= 2 &&
+                        ((val[0] == '"' && val[val.Length - 1] == '"') ||
+                         (val[0] == '\'' && val[val.Length - 1] == '\'')))
+                    {
+                        val = val.Substring(1, val.Length - 2);
+                    }
+                    else
+                    {
+                        int hash = val.IndexOf(" #", StringComparison.Ordinal);
+                        if (hash < 0) hash = val.IndexOf("\t#", StringComparison.Ordinal);
+                        if (hash >= 0) val = val.Substring(0, hash).Trim();
+                    }
+                    env[key] = val;
+                }
+            }
+            catch { }
+            return env;
+        }
+
+        private static string InterpolateComposeEnv(string input, Dictionary<string, string> env)
+        {
+            if (string.IsNullOrEmpty(input) || input.IndexOf('$') < 0) return input ?? "";
+            string s = Regex.Replace(input, @"\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?-|:?\?)([^}]*))?\}", delegate(Match m)
+            {
+                string varName = m.Groups[1].Value;
+                string op = m.Groups[2].Value;
+                string fallback = m.Groups[3].Value;
+                string val = null;
+                bool hasVal = env != null && env.TryGetValue(varName, out val);
+                if (op == ":-")
+                    return (hasVal && !string.IsNullOrEmpty(val)) ? val : fallback;
+                if (op == "-")
+                    return hasVal ? (val ?? "") : fallback;
+                if (op == ":?" || op == "?")
+                    return (hasVal && !string.IsNullOrEmpty(val)) ? val : "";
+                return hasVal ? (val ?? "") : "";
+            });
+            s = Regex.Replace(s, @"(?<!\$)\$([A-Za-z_][A-Za-z0-9_]*)", delegate(Match m)
+            {
+                string val = null;
+                if (env != null && env.TryGetValue(m.Groups[1].Value, out val))
+                    return val ?? "";
+                return "";
+            });
+            return s.Replace("$$", "$");
+        }
+
+        private static string StripYamlInlineComment(string line)
+        {
+            if (string.IsNullOrEmpty(line)) return "";
+            bool inSingle = false;
+            bool inDouble = false;
+            for (int i = 0; i < line.Length; i++)
+            {
+                char c = line[i];
+                if (c == '\'' && !inDouble) inSingle = !inSingle;
+                else if (c == '"' && !inSingle && (i == 0 || line[i - 1] != '\\')) inDouble = !inDouble;
+                else if (c == '#' && !inSingle && !inDouble && (i == 0 || char.IsWhiteSpace(line[i - 1])))
+                    return line.Substring(0, i);
+            }
+            return line;
+        }
+
+        private static void AddPortFromHostPart(string hostPart, List<int> outPorts)
+        {
+            if (string.IsNullOrWhiteSpace(hostPart)) return;
+            string clean = hostPart.Trim().Trim('"', '\'');
+            int dash = clean.IndexOf('-');
+            if (dash > 0) clean = clean.Substring(0, dash).Trim();
+            int p;
+            if (int.TryParse(clean, out p) && p >= 1 && p <= 65535 && !outPorts.Contains(p))
+                outPorts.Add(p);
+        }
+
+        private static void ExtractHostPortsFromSpec(string rawSpec, Dictionary<string, string> env, List<int> outPorts)
+        {
+            if (string.IsNullOrWhiteSpace(rawSpec)) return;
+            string spec = InterpolateComposeEnv(rawSpec.Trim(), env).Trim().Trim('"', '\'');
+            if (string.IsNullOrEmpty(spec)) return;
+            int slash = spec.IndexOf('/');
+            if (slash > 0) spec = spec.Substring(0, slash).Trim();
+            if (spec.StartsWith("["))
+            {
+                int closeBracket = spec.IndexOf("]:", StringComparison.Ordinal);
+                if (closeBracket > 0) spec = spec.Substring(closeBracket + 2);
+            }
+            string[] parts = spec.Split(':');
+            if (parts.Length == 2)
+                AddPortFromHostPart(parts[0], outPorts);
+            else if (parts.Length >= 3)
+                AddPortFromHostPart(parts[1], outPorts);
+        }
+
+        public static List<int> ExtractComposeHostPorts(string yaml, string projectDir = null)
+        {
+            var ports = new List<int>();
+            if (string.IsNullOrWhiteSpace(yaml)) return ports;
+            var env = LoadDotEnv(projectDir);
+
+            bool inPorts = false;
+            int portsIndent = -1;
+            string[] lines = yaml.Split('\n');
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string rawLine = lines[i].TrimEnd('\r');
+                int indent = 0;
+                for (int c = 0; c < rawLine.Length; c++)
+                {
+                    if (rawLine[c] == ' ') indent++;
+                    else if (rawLine[c] == '\t') indent += 2;
+                    else break;
+                }
+
+                string trimmed = StripYamlInlineComment(rawLine).Trim();
+                if (trimmed.Length == 0) continue;
+
+                if (inPorts)
+                {
+                    if (indent < portsIndent || (indent == portsIndent && !trimmed.StartsWith("-")))
+                        inPorts = false;
+                }
+
+                if (!inPorts)
+                {
+                    Match pm = Regex.Match(trimmed, @"^ports\s*:\s*(.*)$");
+                    if (pm.Success)
+                    {
+                        string rest = pm.Groups[1].Value.Trim();
+                        if (rest.StartsWith("[") && rest.EndsWith("]"))
+                        {
+                            string inner = rest.Substring(1, rest.Length - 2);
+                            foreach (string item in inner.Split(','))
+                                ExtractHostPortsFromSpec(item, env, ports);
+                        }
+                        else
+                        {
+                            inPorts = true;
+                            portsIndent = indent;
+                        }
+                    }
+                    continue;
+                }
+
+                Match pubM = Regex.Match(trimmed, @"^(?:-\s*)?published\s*:\s*(.+)$");
+                if (pubM.Success)
+                {
+                    string pubVal = InterpolateComposeEnv(pubM.Groups[1].Value.Trim(), env);
+                    AddPortFromHostPart(pubVal, ports);
+                    continue;
+                }
+
+                if (Regex.IsMatch(trimmed, @"^(?:-\s*)?(?:target|host_ip|protocol|mode|name|app_protocol)\s*:"))
+                    continue;
+
+                if (trimmed.StartsWith("-"))
+                {
+                    string item = trimmed.Substring(1).Trim();
+                    ExtractHostPortsFromSpec(item, env, ports);
+                }
+            }
+
+            return ports;
+        }
+
+        public static List<int> ExtractProjectHostPorts(string composePath, string yaml, string projectDir)
+        {
+            var ports = ExtractComposeHostPorts(yaml, projectDir);
+            if (!string.IsNullOrWhiteSpace(projectDir))
+            {
+                string[] overrides = { "docker-compose.override.yml", "docker-compose.override.yaml", "compose.override.yml", "compose.override.yaml" };
+                foreach (string ov in overrides)
+                {
+                    try
+                    {
+                        string ovPath = Path.Combine(projectDir, ov);
+                        if (!File.Exists(ovPath)) continue;
+                        if (!string.IsNullOrEmpty(composePath) &&
+                            string.Equals(Path.GetFullPath(ovPath), Path.GetFullPath(composePath), StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        foreach (int p in ExtractComposeHostPorts(File.ReadAllText(ovPath), projectDir))
+                        {
+                            if (!ports.Contains(p)) ports.Add(p);
+                        }
+                    }
+                    catch { }
+                }
+            }
+            return ports;
+        }
+
+        private static void ExtractLiveDockerPorts(string portsRaw, List<int> outPorts)
+        {
+            if (string.IsNullOrWhiteSpace(portsRaw)) return;
+            foreach (Match m in Regex.Matches(portsRaw, @":(\d+)(?:-\d+)?->\d+"))
+            {
+                int p;
+                if (int.TryParse(m.Groups[1].Value, out p) && p >= 1 && p <= 65535 && !outPorts.Contains(p))
+                    outPorts.Add(p);
+            }
+        }
+
         public static Dictionary<int, string> GetUsedPortsByStacks(string excludeStackName)
         {
             var map = new Dictionary<int, string>();
@@ -2791,10 +3019,9 @@ namespace LiTerWindows
                 if (composePath == null) continue;
 
                 string yaml = File.ReadAllText(composePath);
-                foreach (Match pm in Regex.Matches(yaml, @"""?(\d+):\d+""?"))
+                foreach (int p in ExtractProjectHostPorts(composePath, yaml, dir))
                 {
-                    int p;
-                    if (int.TryParse(pm.Groups[1].Value, out p) && !map.ContainsKey(p))
+                    if (!map.ContainsKey(p))
                         map[p] = name;
                 }
             }
@@ -2829,27 +3056,38 @@ namespace LiTerWindows
             {
                 runningLines = RunWslStdinCapture(Program.DistroName,
                     "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n" +
-                    "docker ps --format '{{.Names}}|{{.Labels}}' 2>/dev/null\n",
+                    "docker ps --format '{{.Names}}|{{.Ports}}|{{.Labels}}' 2>/dev/null\n",
                     out rc);
                 if (rc != 0) runningLines = "";
             }
 
-            var runningNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var runningComposeProjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var runningWorkingDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var runningContainers = new List<RunningContainerInfo>();
             foreach (string rawLine in (runningLines ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
             {
-                int sep = rawLine.IndexOf('|');
-                string cname = (sep >= 0 ? rawLine.Substring(0, sep) : rawLine).Trim();
-                string labels = sep >= 0 ? rawLine.Substring(sep + 1) : "";
-                if (!string.IsNullOrWhiteSpace(cname))
-                    runningNames.Add(cname);
+                string[] parts = rawLine.Split(new[] { '|' }, 3);
+                string cname = parts.Length > 0 ? parts[0].Trim() : "";
+                string portsRaw = parts.Length == 3 ? parts[1].Trim() : "";
+                string labels = parts.Length == 3 ? parts[2] : (parts.Length == 2 ? parts[1] : "");
+
+                var rcInfo = new RunningContainerInfo
+                {
+                    Name = cname,
+                    PortsRaw = portsRaw,
+                    ComposeProject = "",
+                    WorkingDir = ""
+                };
                 if (!string.IsNullOrWhiteSpace(labels))
                 {
                     Match pm = Regex.Match(labels, @"com\.docker\.compose\.project=([^,]+)");
-                    if (pm.Success) runningComposeProjects.Add(pm.Groups[1].Value.Trim());
+                    if (pm.Success) rcInfo.ComposeProject = pm.Groups[1].Value.Trim();
                     Match wm = Regex.Match(labels, @"com\.docker\.compose\.project\.working_dir=([^,]+)");
-                    if (wm.Success) runningWorkingDirs.Add(wm.Groups[1].Value.Trim().TrimEnd('/'));
+                    if (wm.Success) rcInfo.WorkingDir = wm.Groups[1].Value.Trim().TrimEnd('/');
+                }
+                if (!string.IsNullOrWhiteSpace(rcInfo.Name) ||
+                    !string.IsNullOrWhiteSpace(rcInfo.ComposeProject) ||
+                    !string.IsNullOrWhiteSpace(rcInfo.WorkingDir))
+                {
+                    runningContainers.Add(rcInfo);
                 }
             }
 
@@ -2903,46 +3141,35 @@ namespace LiTerWindows
                     if (!images.Contains(img)) images.Add(img);
                 }
 
-                var ports = new List<string>();
-                int firstPort = 0;
-                foreach (Match pm in Regex.Matches(yaml, @"""?(\d+):\d+""?"))
+                var parsedPorts = ExtractProjectHostPorts(composePath, yaml, dir);
+
+                var explicitContainerNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (Match cm in Regex.Matches(yaml, @"(?m)^\s*container_name\s*:\s*[""']?([^\s#""']+)[""']?"))
+                    explicitContainerNames.Add(cm.Groups[1].Value.Trim());
+
+                string wslDir = Program.ToWslPath(dir).TrimEnd('/');
+                bool running = false;
+                foreach (var rcInfo in runningContainers)
                 {
-                    int p;
-                    if (int.TryParse(pm.Groups[1].Value, out p))
+                    bool matched =
+                        (!string.IsNullOrEmpty(rcInfo.WorkingDir) && string.Equals(rcInfo.WorkingDir, wslDir, StringComparison.OrdinalIgnoreCase)) ||
+                        (!string.IsNullOrEmpty(rcInfo.ComposeProject) && string.Equals(rcInfo.ComposeProject, name, StringComparison.OrdinalIgnoreCase)) ||
+                        (!string.IsNullOrEmpty(rcInfo.Name) && explicitContainerNames.Contains(rcInfo.Name)) ||
+                        (!string.IsNullOrEmpty(rcInfo.Name) && (
+                            rcInfo.Name.StartsWith("liter-" + name, StringComparison.OrdinalIgnoreCase) ||
+                            rcInfo.Name.StartsWith(name + "-", StringComparison.OrdinalIgnoreCase) ||
+                            rcInfo.Name.StartsWith(name + "_", StringComparison.OrdinalIgnoreCase)));
+                    if (matched)
                     {
-                        if (firstPort == 0) firstPort = p;
-                        string ps = ":" + p;
-                        if (!ports.Contains(ps)) ports.Add(ps);
+                        running = true;
+                        ExtractLiveDockerPorts(rcInfo.PortsRaw, parsedPorts);
                     }
                 }
 
-                string wslDir = Program.ToWslPath(dir).TrimEnd('/');
-                bool running = runningWorkingDirs.Contains(wslDir) || runningComposeProjects.Contains(name);
-                if (!running)
-                {
-                    // Also match explicit container_name: declarations inside docker-compose.yml
-                    foreach (Match cm in Regex.Matches(yaml, @"(?m)^\s*container_name\s*:\s*[""']?([^\s#""']+)[""']?"))
-                    {
-                        if (runningNames.Contains(cm.Groups[1].Value.Trim()))
-                        {
-                            running = true;
-                            break;
-                        }
-                    }
-                }
-                if (!running)
-                {
-                    foreach (string rn in runningNames)
-                    {
-                        if (rn.StartsWith("liter-" + name, StringComparison.OrdinalIgnoreCase) ||
-                            rn.StartsWith(name + "-", StringComparison.OrdinalIgnoreCase) ||
-                            rn.StartsWith(name + "_", StringComparison.OrdinalIgnoreCase))
-                        {
-                            running = true;
-                            break;
-                        }
-                    }
-                }
+                var ports = new List<string>();
+                int firstPort = parsedPorts.Count > 0 ? parsedPorts[0] : 0;
+                foreach (int p in parsedPorts)
+                    ports.Add(":" + p);
 
                 result.Add(new StackInfo
                 {
@@ -3167,7 +3394,7 @@ namespace LiTerWindows
                         "  v=$(docker info --format '{{.ServerVersion}}' 2>/dev/null)\n" +
                         "  if [ -n \"$v\" ]; then\n" +
                         "    echo \"VER:$v\"\n" +
-                        "    docker ps --format '{{.Names}}|{{.Labels}}' 2>/dev/null\n" +
+                        "    docker ps --format '{{.Names}}|{{.Ports}}|{{.Labels}}' 2>/dev/null\n" +
                         "  fi\n" +
                         "fi\n";
                     string combined = RunWslStdinCapture(Program.DistroName, statusProbe, out dvRc);
