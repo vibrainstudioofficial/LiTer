@@ -2827,7 +2827,10 @@ namespace LiTerWindows
             }
             else
             {
-                runningLines = RunProcessStdout("wsl.exe", "-d " + Program.DistroName + " -- /bin/sh -c \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin docker ps --format '{{.Names}}|{{.Labels}}' 2>/dev/null\"", out rc);
+                runningLines = RunWslStdinCapture(Program.DistroName,
+                    "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n" +
+                    "docker ps --format '{{.Names}}|{{.Labels}}' 2>/dev/null\n",
+                    out rc);
                 if (rc != 0) runningLines = "";
             }
 
@@ -3156,11 +3159,18 @@ namespace LiTerWindows
                 bool distroRunning = ContainsLine(running, Program.DistroName);
                 if (distroRunning)
                 {
-                    // Single combined WSL probe for Docker ServerVersion + running containers (avoids spawning multiple wsl.exe processes per poll)
+                    // Single combined WSL probe via stdin (zero quoting/pipe bugs!) for Docker ServerVersion + running containers
                     int dvRc;
-                    string combined = RunProcessStdout("wsl.exe",
-                        "-d " + Program.DistroName + " -- /bin/sh -c \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; if [ -S /var/run/docker.sock ]; then v=$(docker info --format '{{.ServerVersion}}' 2>/dev/null); if [ x$v != x ]; then echo VER:$v; docker ps --format '{{.Names}}|{{.Labels}}' 2>/dev/null; fi; fi\"",
-                        out dvRc);
+                    const string statusProbe =
+                        "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n" +
+                        "if [ -S /var/run/docker.sock ]; then\n" +
+                        "  v=$(docker info --format '{{.ServerVersion}}' 2>/dev/null)\n" +
+                        "  if [ -n \"$v\" ]; then\n" +
+                        "    echo \"VER:$v\"\n" +
+                        "    docker ps --format '{{.Names}}|{{.Labels}}' 2>/dev/null\n" +
+                        "  fi\n" +
+                        "fi\n";
+                    string combined = RunWslStdinCapture(Program.DistroName, statusProbe, out dvRc);
                     if (dvRc == 0 && !string.IsNullOrWhiteSpace(combined))
                     {
                         var psBuilder = new StringBuilder();
@@ -3990,6 +4000,43 @@ fi
                 catch { }
             }
             return null;
+        }
+
+        private static string RunWslStdinCapture(string distroName, string script, out int exitCode)
+        {
+            exitCode = -1;
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "wsl.exe",
+                    Arguments = "-d " + distroName + " --exec /bin/sh -s",
+                    UseShellExecute = false,
+                    RedirectStandardInput = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true,
+                    StandardOutputEncoding = Encoding.UTF8
+                };
+                psi.EnvironmentVariables["WSL_UTF8"] = "1";
+                using (Process p = Process.Start(psi))
+                {
+                    using (var sw = new StreamWriter(p.StandardInput.BaseStream, new UTF8Encoding(false)))
+                    {
+                        sw.NewLine = "\n";
+                        sw.Write((script ?? "").Replace("\r\n", "\n"));
+                    }
+                    string stdout = p.StandardOutput.ReadToEnd();
+                    p.StandardError.ReadToEnd();
+                    p.WaitForExit();
+                    exitCode = p.ExitCode;
+                    return stdout ?? "";
+                }
+            }
+            catch
+            {
+                return "";
+            }
         }
 
         private static string RunProcessStdout(string fileName, string arguments, out int exitCode)
