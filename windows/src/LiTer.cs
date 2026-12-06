@@ -490,7 +490,7 @@ namespace LiTerWindows
             btnStopVm.Location = new Point(12, 116);
             btnStopVm.Click += async (s, e) => await OnStopVmAsync();
 
-            btnExitApp = MakeModernBtn("⏻  Exit (Stop WSL & Docker)", Color.FromArgb(58, 26, 34), Color.FromArgb(84, 34, 46), Theme.AccentRed, 196, 34);
+            btnExitApp = MakeModernBtn("⏻  Exit (Stop All)", Color.FromArgb(58, 26, 34), Color.FromArgb(84, 34, 46), Theme.AccentRed, 196, 34);
             btnExitApp.Font = new Font("Segoe UI", 8.6f, FontStyle.Bold);
             btnExitApp.Location = new Point(12, 156);
             btnExitApp.Click += async (s, e) => await OnExitAppAsync();
@@ -3159,17 +3159,18 @@ namespace LiTerWindows
                     // Single combined WSL probe for Docker ServerVersion + running containers (avoids spawning multiple wsl.exe processes per poll)
                     int dvRc;
                     string combined = RunProcessStdout("wsl.exe",
-                        "-d " + Program.DistroName + " -- /bin/sh -c \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; if [ -S /var/run/docker.sock ]; then v=$(docker info --format '{{.ServerVersion}}' 2>/dev/null); if [ -n \\\"$v\\\" ]; then echo \\\"VER:$v\\\"; docker ps --format '{{.Names}}|{{.Labels}}' 2>/dev/null; fi; fi\"",
+                        "-d " + Program.DistroName + " -- /bin/sh -c \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; if [ -S /var/run/docker.sock ]; then v=$(docker info --format '{{.ServerVersion}}' 2>/dev/null); if [ x$v != x ]; then echo VER:$v; docker ps --format '{{.Names}}|{{.Labels}}' 2>/dev/null; fi; fi\"",
                         out dvRc);
                     if (dvRc == 0 && !string.IsNullOrWhiteSpace(combined))
                     {
                         var psBuilder = new StringBuilder();
                         foreach (string rawLine in combined.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
                         {
-                            if (rawLine.StartsWith("VER:", StringComparison.Ordinal))
+                            string cleanLine = rawLine.Trim().Trim('"');
+                            if (cleanLine.StartsWith("VER:", StringComparison.Ordinal))
                             {
                                 info.DockerRunning = true;
-                                info.DockerVersion = rawLine.Substring(4).Trim();
+                                info.DockerVersion = cleanLine.Substring(4).Trim();
                             }
                             else
                             {
@@ -3894,7 +3895,8 @@ fi
             if (string.IsNullOrEmpty(output)) return false;
             foreach (string raw in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
             {
-                if (raw.Replace("\0", "").Trim().Equals(target, StringComparison.OrdinalIgnoreCase))
+                string clean = Regex.Replace(raw.Replace("\0", ""), @"[^\x20-\x7E]", "").Trim();
+                if (clean.Equals(target, StringComparison.OrdinalIgnoreCase))
                     return true;
             }
             return false;
@@ -4002,8 +4004,10 @@ fi
                     UseShellExecute = false,
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
-                    CreateNoWindow = true
+                    CreateNoWindow = true,
+                    StandardOutputEncoding = Encoding.UTF8
                 };
+                psi.EnvironmentVariables["WSL_UTF8"] = "1";
                 using (Process p = Process.Start(psi))
                 {
                     string stdout = p.StandardOutput.ReadToEnd();
@@ -4030,8 +4034,10 @@ fi
                     UseShellExecute = false,
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
-                    CreateNoWindow = true
+                    CreateNoWindow = true,
+                    StandardOutputEncoding = Encoding.UTF8
                 };
+                psi.EnvironmentVariables["WSL_UTF8"] = "1";
                 using (Process p = Process.Start(psi))
                 {
                     string stdout = p.StandardOutput.ReadToEnd();
