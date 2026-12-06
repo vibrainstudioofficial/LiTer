@@ -325,7 +325,7 @@ namespace LiTerWindows
 
             BuildUi();
             SetupTrayIcon();
-            liveStatusTimer = new System.Windows.Forms.Timer { Interval = 7000 };
+            liveStatusTimer = new System.Windows.Forms.Timer { Interval = 3000 };
             liveStatusTimer.Tick += async (s, e) =>
             {
                 if (busy || isRefreshing || !Visible || WindowState == FormWindowState.Minimized) return;
@@ -1244,10 +1244,10 @@ namespace LiTerWindows
                 SelectionForeColor = Color.White
             };
 
-            g.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "PROJECT", FillWeight = 22 });
-            g.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "MODULES / IMAGES", FillWeight = 36 });
-            g.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "PORTS", FillWeight = 20 });
-            g.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "STATUS", FillWeight = 22 });
+            g.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "PROJECT", FillWeight = 20 });
+            g.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "MODULES / IMAGES", FillWeight = 35 });
+            g.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "PORTS", FillWeight = 17 });
+            g.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "STATUS", FillWeight = 28 });
 
             return g;
         }
@@ -1505,7 +1505,7 @@ namespace LiTerWindows
 
             foreach (var st in stacks)
             {
-                string modeTag = st.AutoRun ? " [Autorun]" : " [Manual]";
+                string modeTag = st.AutoRun ? " · Auto" : " · Manual";
                 string statusText = !st.HasCompose
                     ? "○ Empty Project"
                     : ((st.IsRunning ? "● Running" : "○ Stopped") + modeTag);
@@ -2831,17 +2831,22 @@ namespace LiTerWindows
                 if (rc != 0) runningLines = "";
             }
 
-            var runningNames = new List<string>();
+            var runningNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var runningComposeProjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var runningWorkingDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (string rawLine in (runningLines ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
             {
-                string[] parts = rawLine.Split('|');
-                if (parts.Length > 0 && !string.IsNullOrWhiteSpace(parts[0]))
-                    runningNames.Add(parts[0].Trim());
-                if (parts.Length > 1 && !string.IsNullOrWhiteSpace(parts[1]))
+                int sep = rawLine.IndexOf('|');
+                string cname = (sep >= 0 ? rawLine.Substring(0, sep) : rawLine).Trim();
+                string labels = sep >= 0 ? rawLine.Substring(sep + 1) : "";
+                if (!string.IsNullOrWhiteSpace(cname))
+                    runningNames.Add(cname);
+                if (!string.IsNullOrWhiteSpace(labels))
                 {
-                    Match pm = Regex.Match(parts[1], @"com\.docker\.compose\.project=([^,\s]+)");
+                    Match pm = Regex.Match(labels, @"com\.docker\.compose\.project=([^,]+)");
                     if (pm.Success) runningComposeProjects.Add(pm.Groups[1].Value.Trim());
+                    Match wm = Regex.Match(labels, @"com\.docker\.compose\.project\.working_dir=([^,]+)");
+                    if (wm.Success) runningWorkingDirs.Add(wm.Groups[1].Value.Trim().TrimEnd('/'));
                 }
             }
 
@@ -2908,7 +2913,20 @@ namespace LiTerWindows
                     }
                 }
 
-                bool running = runningComposeProjects.Contains(name);
+                string wslDir = Program.ToWslPath(dir).TrimEnd('/');
+                bool running = runningWorkingDirs.Contains(wslDir) || runningComposeProjects.Contains(name);
+                if (!running)
+                {
+                    // Also match explicit container_name: declarations inside docker-compose.yml
+                    foreach (Match cm in Regex.Matches(yaml, @"(?m)^\s*container_name\s*:\s*[""']?([^\s#""']+)[""']?"))
+                    {
+                        if (runningNames.Contains(cm.Groups[1].Value.Trim()))
+                        {
+                            running = true;
+                            break;
+                        }
+                    }
+                }
                 if (!running)
                 {
                     foreach (string rn in runningNames)

@@ -329,16 +329,38 @@ def get_used_ports(containers_dir: Path, exclude_name: str = ""):
     return used
 
 
-def get_running_container_names():
-    rc, out = run_cmd(["docker", "ps", "--format", "{{.Names}}"], timeout=6, stdout_only=True)
+def get_running_docker_info():
+    rc, out = run_cmd(["docker", "ps", "--format", "{{.Names}}|{{.Labels}}"], timeout=6, stdout_only=True)
     if rc != 0:
-        return set()
-    return {line.strip() for line in out.splitlines() if line.strip()}
+        return set(), set(), set()
+    names, projects, workdirs = set(), set(), set()
+    for line in out.splitlines():
+        if not line.strip():
+            continue
+        cname, _, labels = line.partition("|")
+        if cname.strip():
+            names.add(cname.strip().lower())
+        if labels:
+            pm = re.search(r"com\.docker\.compose\.project=([^,]+)", labels)
+            if pm:
+                projects.add(pm.group(1).strip().lower())
+            wm = re.search(r"com\.docker\.compose\.project\.working_dir=([^,]+)", labels)
+            if wm:
+                workdirs.add(wm.group(1).strip().rstrip("/").lower())
+    return names, projects, workdirs
+
+
+def get_running_container_names():
+    names, _, _ = get_running_docker_info()
+    return names
 
 
 def list_projects(containers_dir: Path, check_docker: bool = True):
     containers_dir.mkdir(parents=True, exist_ok=True)
-    running_names = get_running_container_names() if check_docker else set()
+    if check_docker:
+        running_names, running_projects, running_workdirs = get_running_docker_info()
+    else:
+        running_names, running_projects, running_workdirs = set(), set(), set()
     projects = []
     default_resolved = containers_dir.resolve()
     autorun_set = load_autorun_projects(containers_dir)
@@ -381,11 +403,18 @@ def list_projects(containers_dir: Path, check_docker: bool = True):
             continue
         images = parse_images_from_yaml(yaml_text)
         ports = parse_ports_from_yaml(yaml_text)
-        is_running = any(
-            rn.lower().startswith(f"liter-{name.lower()}")
-            or rn.lower().startswith(f"{name.lower()}-")
-            or rn.lower().startswith(f"{name.lower()}_")
-            for rn in running_names
+        resolved_str = str(resolved_entry).rstrip("/").lower()
+        yaml_cnames = {m.group(1).strip().lower() for m in re.finditer(r"(?m)^\s*container_name\s*:\s*[\"']?([^\s#\"']+)[\"']?", yaml_text)}
+        is_running = (
+            resolved_str in running_workdirs
+            or name.lower() in running_projects
+            or bool(yaml_cnames & running_names)
+            or any(
+                rn.startswith(f"liter-{name.lower()}")
+                or rn.startswith(f"{name.lower()}-")
+                or rn.startswith(f"{name.lower()}_")
+                for rn in running_names
+            )
         )
         projects.append({
             "name": name,
