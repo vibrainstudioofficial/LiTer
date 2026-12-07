@@ -269,13 +269,165 @@ def ensure_docker_running(max_wait_sec: int = 15):
     return False, msg
 
 
-def parse_ports_from_yaml(yaml_text: str):
+def load_dot_env(project_dir):
+    env = {}
+    if not project_dir:
+        return env
+    try:
+        env_path = Path(project_dir) / ".env"
+        if not env_path.is_file():
+            return env
+        for raw_line in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            if "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip()
+            if not key:
+                continue
+            if len(val) >= 2 and ((val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'")):
+                val = val[1:-1]
+            else:
+                for sep in (" #", "\t#"):
+                    if sep in val:
+                        val = val.split(sep, 1)[0].strip()
+            env[key] = val
+    except Exception:
+        pass
+    return env
+
+
+def interpolate_compose_env(text: str, env: dict) -> str:
+    if not text or "$" not in text:
+        return text or ""
+
+    def repl_braced(m):
+        var_name = m.group(1)
+        op = m.group(2) or ""
+        fallback = m.group(3) or ""
+        has_val = var_name in env
+        val = env.get(var_name, "")
+        if op == ":-":
+            return val if (has_val and val != "") else fallback
+        if op == "-":
+            return val if has_val else fallback
+        if op in (":?", "?"):
+            return val if (has_val and val != "") else ""
+        return val if has_val else ""
+
+    s = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?-|:?\?)([^}]*))?\}", repl_braced, text)
+    s = re.sub(r"(?<!\$)\$([A-Za-z_][A-Za-z0-9_]*)", lambda m: env.get(m.group(1), ""), s)
+    return s.replace("$$", "$")
+
+
+def strip_yaml_inline_comment(line: str) -> str:
+    in_single = False
+    in_double = False
+    for i, ch in enumerate(line):
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single and (i == 0 or line[i - 1] != "\\"):
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double and (i == 0 or line[i - 1].isspace()):
+            return line[:i]
+    return line
+
+
+def _add_port_from_host_part(host_part: str, out_ports: list):
+    clean = (host_part or "").strip().strip('"').strip("'")
+    if "-" in clean:
+        clean = clean.split("-", 1)[0].strip()
+    if clean.isdigit():
+        p = int(clean)
+        if 1 <= p <= 65535 and p not in out_ports:
+            out_ports.append(p)
+
+
+def _extract_host_ports_from_spec(raw_spec: str, env: dict, out_ports: list):
+    spec = interpolate_compose_env((raw_spec or "").strip(), env).strip().strip('"').strip("'")
+    if not spec:
+        return
+    if "/" in spec:
+        spec = spec.split("/", 1)[0].strip()
+    if spec.startswith("[") and "]:" in spec:
+        spec = spec.split("]:", 1)[1]
+    parts = spec.split(":")
+    if len(parts) == 2:
+        _add_port_from_host_part(parts[0], out_ports)
+    elif len(parts) >= 3:
+        _add_port_from_host_part(parts[1], out_ports)
+
+
+def parse_ports_from_yaml(yaml_text: str, project_dir=None):
     ports = []
-    for m in re.finditer(r'["\']?(\d+):\d+["\']?', yaml_text or ""):
-        p = int(m.group(1))
-        if 1 <= p <= 65535 and p not in ports:
-            ports.append(p)
+    if not yaml_text:
+        return ports
+    env = load_dot_env(project_dir)
+    in_ports = False
+    ports_indent = -1
+    for raw_line in yaml_text.splitlines():
+        indent = 0
+        for ch in raw_line:
+            if ch == " ":
+                indent += 1
+            elif ch == "\t":
+                indent += 2
+            else:
+                break
+        trimmed = strip_yaml_inline_comment(raw_line).strip()
+        if not trimmed:
+            continue
+        if in_ports and (indent < ports_indent or (indent == ports_indent and not trimmed.startswith("-"))):
+            in_ports = False
+        if not in_ports:
+            m = re.match(r"^ports\s*:\s*(.*)$", trimmed)
+            if m:
+                rest = m.group(1).strip()
+                if rest.startswith("[") and rest.endswith("]"):
+                    for item in rest[1:-1].split(","):
+                        _extract_host_ports_from_spec(item, env, ports)
+                else:
+                    in_ports = True
+                    ports_indent = indent
+            continue
+        pub_m = re.match(r"^(?:-\s*)?published\s*:\s*(.+)$", trimmed)
+        if pub_m:
+            _add_port_from_host_part(interpolate_compose_env(pub_m.group(1).strip(), env), ports)
+            continue
+        if re.match(r"^(?:-\s*)?(?:target|host_ip|protocol|mode|name|app_protocol)\s*:", trimmed):
+            continue
+        if trimmed.startswith("-"):
+            _extract_host_ports_from_spec(trimmed[1:].strip(), env, ports)
     return ports
+
+
+def extract_project_host_ports(compose_file: Path, yaml_text: str, project_dir: Path):
+    ports = parse_ports_from_yaml(yaml_text, project_dir)
+    if project_dir:
+        for ov_name in ("docker-compose.override.yml", "docker-compose.override.yaml", "compose.override.yml", "compose.override.yaml"):
+            ov_path = project_dir / ov_name
+            try:
+                if ov_path.is_file() and (not compose_file or ov_path.resolve() != compose_file.resolve()):
+                    for p in parse_ports_from_yaml(ov_path.read_text(encoding="utf-8", errors="replace"), project_dir):
+                        if p not in ports:
+                            ports.append(p)
+            except Exception:
+                pass
+    return ports
+
+
+def extract_live_docker_ports(ports_raw: str, out_ports: list):
+    if not ports_raw:
+        return
+    for m in re.finditer(r":(\d+)(?:-\d+)?->\d+", ports_raw):
+        p = int(m.group(1))
+        if 1 <= p <= 65535 and p not in out_ports:
+            out_ports.append(p)
 
 
 def parse_images_from_yaml(yaml_text: str):
@@ -318,7 +470,7 @@ def get_used_ports(containers_dir: Path, exclude_name: str = ""):
             continue
         try:
             text = cf.read_text(encoding="utf-8", errors="replace")
-            for p in parse_ports_from_yaml(text):
+            for p in extract_project_host_ports(cf, text, entry):
                 if str(p) not in used:
                     used[str(p)] = proj_name
         except Exception:
@@ -330,37 +482,43 @@ def get_used_ports(containers_dir: Path, exclude_name: str = ""):
 
 
 def get_running_docker_info():
-    rc, out = run_cmd(["docker", "ps", "--format", "{{.Names}}|{{.Labels}}"], timeout=6, stdout_only=True)
+    rc, out = run_cmd(["docker", "ps", "--format", "{{.Names}}|{{.Ports}}|{{.Labels}}"], timeout=6, stdout_only=True)
     if rc != 0:
-        return set(), set(), set()
-    names, projects, workdirs = set(), set(), set()
+        return []
+    containers = []
     for line in out.splitlines():
         if not line.strip():
             continue
-        cname, _, labels = line.partition("|")
-        if cname.strip():
-            names.add(cname.strip().lower())
+        parts = line.split("|", 2)
+        cname = parts[0].strip().lower() if len(parts) > 0 else ""
+        ports_raw = parts[1].strip() if len(parts) == 3 else ""
+        labels = parts[2] if len(parts) == 3 else (parts[1] if len(parts) == 2 else "")
+        project = ""
+        workdir = ""
         if labels:
             pm = re.search(r"com\.docker\.compose\.project=([^,]+)", labels)
             if pm:
-                projects.add(pm.group(1).strip().lower())
+                project = pm.group(1).strip().lower()
             wm = re.search(r"com\.docker\.compose\.project\.working_dir=([^,]+)", labels)
             if wm:
-                workdirs.add(wm.group(1).strip().rstrip("/").lower())
-    return names, projects, workdirs
+                workdir = wm.group(1).strip().rstrip("/").lower()
+        if cname or project or workdir:
+            containers.append({
+                "name": cname,
+                "portsRaw": ports_raw,
+                "project": project,
+                "workdir": workdir,
+            })
+    return containers
 
 
 def get_running_container_names():
-    names, _, _ = get_running_docker_info()
-    return names
+    return {c["name"] for c in get_running_docker_info() if c["name"]}
 
 
 def list_projects(containers_dir: Path, check_docker: bool = True):
     containers_dir.mkdir(parents=True, exist_ok=True)
-    if check_docker:
-        running_names, running_projects, running_workdirs = get_running_docker_info()
-    else:
-        running_names, running_projects, running_workdirs = set(), set(), set()
+    running_containers = get_running_docker_info() if check_docker else []
     projects = []
     default_resolved = containers_dir.resolve()
     autorun_set = load_autorun_projects(containers_dir)
@@ -402,20 +560,26 @@ def list_projects(containers_dir: Path, check_docker: bool = True):
             })
             continue
         images = parse_images_from_yaml(yaml_text)
-        ports = parse_ports_from_yaml(yaml_text)
+        ports = extract_project_host_ports(cf, yaml_text, resolved_entry)
         resolved_str = str(resolved_entry).rstrip("/").lower()
         yaml_cnames = {m.group(1).strip().lower() for m in re.finditer(r"(?m)^\s*container_name\s*:\s*[\"']?([^\s#\"']+)[\"']?", yaml_text)}
-        is_running = (
-            resolved_str in running_workdirs
-            or name.lower() in running_projects
-            or bool(yaml_cnames & running_names)
-            or any(
-                rn.startswith(f"liter-{name.lower()}")
-                or rn.startswith(f"{name.lower()}-")
-                or rn.startswith(f"{name.lower()}_")
-                for rn in running_names
+        is_running = False
+        name_low = name.lower()
+        for rc_info in running_containers:
+            rn = rc_info["name"]
+            matched = (
+                (rc_info["workdir"] and rc_info["workdir"] == resolved_str)
+                or (rc_info["project"] and rc_info["project"] == name_low)
+                or (rn and rn in yaml_cnames)
+                or (rn and (
+                    rn.startswith(f"liter-{name_low}")
+                    or rn.startswith(f"{name_low}-")
+                    or rn.startswith(f"{name_low}_")
+                ))
             )
-        )
+            if matched:
+                is_running = True
+                extract_live_docker_ports(rc_info["portsRaw"], ports)
         projects.append({
             "name": name,
             "hasCompose": True,

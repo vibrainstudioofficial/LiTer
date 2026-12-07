@@ -323,6 +323,7 @@
     <button class="nav-btn" onclick="showTab('containers', this)">🐳 All Containers</button>
     <button class="nav-btn" onclick="showTab('console', this)">⌘ Activity Console</button>
     <button class="nav-btn" onclick="showTab('system', this)">⚙ Host &amp; Remote Access</button>
+    <button class="nav-btn" onclick="showTab('about', this)">ⓘ About LiTer</button>
 
     <div class="sidebar-footer">
       <div id="sbStatus" style="font-weight:700;color:var(--green);">● Checking...</div>
@@ -457,6 +458,97 @@
             <input type="checkbox" id="chkSysAutostart" onchange="toggleAutostart(this.checked)" />
             <span>Jalankan LiTer Homelab &amp; Docker otomatis saat Linux dimulai (systemd)</span>
           </label>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-about" class="hidden" style="display:flex;flex-direction:column;gap:14px;">
+      <div class="card" style="border-top:3px solid var(--green);">
+        <div class="card-header" style="margin-bottom:8px;">
+          <div class="card-title" style="color:var(--green);font-size:15px;">&gt;_ Tentang LiTer (Linux Terminal)</div>
+          <span class="badge badge-run mono">GNU GPLv3 • Open Source</span>
+        </div>
+        <p style="color:var(--text);font-size:13.5px;line-height:1.65;margin-bottom:12px;">
+          <strong>LiTer (Linux Terminal)</strong> adalah ekosistem open-source lintas platform untuk menjalankan lingkungan Linux, Docker workspace, dan Local AI secara ringan tanpa bloat — tersedia untuk <strong>Android</strong> (Debian 13 ARM64 PRoot offline), <strong>Windows</strong> (Alpine WSL2 + Docker + Portable Ollama), serta <strong>Debian / Ubuntu Homelab</strong> (Web Dashboard ringan tanpa dependensi eksternal).
+        </p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <a class="btn btn-sm" style="color:var(--green);text-decoration:none;" href="https://liter.vibrain.id/" target="_blank" rel="noopener">🌐 liter.vibrain.id</a>
+          <a class="btn btn-sm" style="color:var(--blue);text-decoration:none;" href="https://github.com/vibrainstudioofficial/LiTer" target="_blank" rel="noopener">📦 GitHub Repository</a>
+          <a class="btn btn-sm" style="text-decoration:none;" href="https://github.com/vibrainstudioofficial/LiTer/releases" target="_blank" rel="noopener">⬇ Releases (APK / EXE / DEB)</a>
+        </div>
+      </div>
+
+      <div class="card" style="border-top:3px solid var(--blue);">
+        <div class="card-header" style="margin-bottom:8px;">
+          <div class="card-title" style="font-size:14.5px;">Perbedaan Fitur: LiTer Android vs LiTer Windows</div>
+        </div>
+        <p style="color:var(--muted);font-size:12.5px;margin-bottom:10px;">
+          Masing-masing platform dirancang sesuai kapabilitas sistem operasinya agar tetap cepat, stabil, dan saling melengkapi dengan Debian Homelab:
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:20%;">ASPEK</th>
+                <th style="width:40%;color:var(--green);">LiTer Android (LiTer.apk)</th>
+                <th style="width:40%;color:var(--blue);">LiTer Windows (LiTer.exe)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td style="color:var(--amber);font-weight:700;">Peran Utama</td>
+                <td>Mobile Linux CLI Workstation &amp; Remote Client di HP / Tablet.</td>
+                <td>Lightweight Local Docker Workstation ala Laragon + Local AI.</td>
+              </tr>
+              <tr>
+                <td style="color:var(--amber);font-weight:700;">Distro &amp; Engine</td>
+                <td>Debian 13 (Trixie) ARM64 offline via Termux PRoot (tanpa root, <code>apt/dpkg</code>).</td>
+                <td>Alpine Linux x86_64 via WSL2 (<code>sparseVhd=true</code>, <code>apk</code> + Docker Compose).</td>
+              </tr>
+              <tr>
+                <td style="color:var(--amber);font-weight:700;">Docker Daemon</td>
+                <td>Tidak ada <code>dockerd</code> lokal (diblokir kernel non-root); pakai remote CLI via SSH (<code>DOCKER_HOST=ssh://...</code>).</td>
+                <td>Docker Engine &amp; Docker Compose penuh berjalan otomatis di WSL2.</td>
+              </tr>
+              <tr>
+                <td style="color:var(--amber);font-weight:700;">UI &amp; Project</td>
+                <td>Terminal murni multi-tab, extra keys, tombol <code>PASTE</code>, <code>liter-help</code>, install interaktif <code>[y/N]</code>.</td>
+                <td>Dashboard GUI dark-mode, <code>1 Folder = 1 Project</code>, Multi-Module Wizard, deteksi port &amp; <code>.env</code>.</td>
+              </tr>
+              <tr>
+                <td style="color:var(--amber);font-weight:700;">Local AI (Ollama)</td>
+                <td>Terhubung ke Ollama di PC Windows / Homelab lewat jaringan LAN atau SSH.</td>
+                <td>Full Portable Ollama Engine (GPU/CPU), Live Model Browser, &amp; preset Open WebUI.</td>
+              </tr>
+              <tr>
+                <td style="color:var(--amber);font-weight:700;">Kontrol Resource</td>
+                <td>Foreground Service menjaga sesi terminal tetap hidup di latar belakang.</td>
+                <td>Auto-shrink VHDX, <code>.wslconfig</code>, minimize ke tray, &amp; Exit / Stop All (0 MB RAM).</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p style="color:var(--muted);font-size:12px;font-style:italic;margin-top:10px;">
+          Sinergi: Gunakan LiTer Android sebagai remote terminal / Docker CLI via SSH untuk mengontrol container di LiTer Windows maupun server Debian Homelab ini.
+        </p>
+      </div>
+
+      <div class="card" style="border-top:3px solid var(--purple);">
+        <div class="card-header" style="margin-bottom:8px;">
+          <div class="card-title" style="color:var(--purple);font-size:15px;">About Vibrain Studio</div>
+        </div>
+        <p style="color:var(--text);font-size:13.5px;line-height:1.65;margin-bottom:10px;">
+          <strong>Vibrain Studio</strong> adalah studio pengembangan perangkat lunak independen di balik ekosistem LiTer. Kami berfokus merancang developer tools, infrastruktur lokal, dan utilitas open-source yang ringan, portabel, efisien terhadap RAM/disk, serta mudah digunakan lintas perangkat — mulai dari smartphone Android, desktop Windows, hingga server Linux Homelab.
+        </p>
+        <div class="mono" style="font-size:12px;color:var(--muted);line-height:1.7;margin-bottom:12px;">
+          Website : https://vibrain.id<br/>
+          LiTer   : https://liter.vibrain.id<br/>
+          GitHub  : https://github.com/vibrainstudioofficial<br/>
+          Lisensi : GNU General Public License v3.0 (GPLv3) — © Vibrain Studio
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <a class="btn btn-sm" style="color:var(--purple);text-decoration:none;" href="https://vibrain.id/" target="_blank" rel="noopener">🌐 Kunjungi vibrain.id</a>
+          <a class="btn btn-sm" style="text-decoration:none;" href="https://github.com/vibrainstudioofficial" target="_blank" rel="noopener">🐙 GitHub Vibrain Studio</a>
         </div>
       </div>
     </section>

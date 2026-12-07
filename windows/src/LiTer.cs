@@ -226,12 +226,14 @@ namespace LiTerWindows
         private ModernButton navOllama;
         private ModernButton navConsole;
         private ModernButton navSettings;
+        private ModernButton navAbout;
 
         // Pages
         private Panel pageDashboard;
         private Panel pageOllama;
         private Panel pageConsole;
         private Panel pageSettings;
+        private Panel pageAbout;
 
         // Ollama Portable controls
         private Label lblOllamaEngineBadge;
@@ -449,9 +451,12 @@ namespace LiTerWindows
             navSettings = MakeNavBtn("⚙   Settings & WSL2", 222, false);
             navSettings.Click += (s, e) => ShowPage("settings");
 
+            navAbout = MakeNavBtn("ⓘ   About LiTer", 266, false);
+            navAbout.Click += (s, e) => ShowPage("about");
+
             btnUpdateSidebar = MakeModernBtn("⬆  Update Tersedia", Color.FromArgb(24, 62, 36), Color.FromArgb(34, 86, 52), Theme.AccentGreen, 220, 32);
             btnUpdateSidebar.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
-            btnUpdateSidebar.Location = new Point(14, 268);
+            btnUpdateSidebar.Location = new Point(14, 312);
             btnUpdateSidebar.Visible = false;
             btnUpdateSidebar.Click += async (s, e) => await OnCheckUpdateAsync(false);
 
@@ -512,7 +517,7 @@ namespace LiTerWindows
             };
 
             engineCard.Controls.AddRange(new Control[] { lblSidebarStatus, btnStartAll, btnOpenTerminal, btnStopVm, btnExitApp, chkSidebarAutostart });
-            sidebar.Controls.AddRange(new Control[] { lblBrand, lblTag, navDashboard, navOllama, navConsole, navSettings, btnUpdateSidebar, engineCard });
+            sidebar.Controls.AddRange(new Control[] { lblBrand, lblTag, navDashboard, navOllama, navConsole, navSettings, navAbout, btnUpdateSidebar, engineCard });
 
             // 2. Right Main Content Container
             var contentHost = new Panel
@@ -569,6 +574,7 @@ namespace LiTerWindows
             pageOllama = BuildOllamaPage();
             pageConsole = BuildConsolePage();
             pageSettings = BuildSettingsPage();
+            pageAbout = BuildAboutPage();
 
             var pagesContainer = new Panel
             {
@@ -576,6 +582,7 @@ namespace LiTerWindows
                 BackColor = Theme.BgWindow,
                 Padding = new Padding(0, 8, 0, 0)
             };
+            pagesContainer.Controls.Add(pageAbout);
             pagesContainer.Controls.Add(pageSettings);
             pagesContainer.Controls.Add(pageConsole);
             pagesContainer.Controls.Add(pageOllama);
@@ -1192,6 +1199,316 @@ namespace LiTerWindows
             return page;
         }
 
+        private Panel BuildAboutPage()
+        {
+            var page = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Theme.BgWindow,
+                AutoScroll = true,
+                Padding = new Padding(0, 0, 10, 14)
+            };
+
+            var stack = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 1,
+                RowCount = 3,
+                BackColor = Theme.BgWindow,
+                Margin = new Padding(0),
+                Padding = new Padding(0)
+            };
+            stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+
+            // 1. Card: Tentang LiTer
+            var cardLiter = new RoundedPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                FillColor = Theme.BgCard,
+                BorderColor = Theme.BorderSubtle,
+                TopAccentColor = Theme.AccentGreen,
+                Padding = new Padding(18, 16, 18, 16),
+                Margin = new Padding(0, 0, 0, 12)
+            };
+            var literLayout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 1,
+                BackColor = Theme.BgCard
+            };
+            literLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+
+            var lblLiterTitle = new Label
+            {
+                Text = ">_  Tentang LiTer (Linux Terminal)",
+                UseMnemonic = false,
+                Font = new Font("Segoe UI", 12f, FontStyle.Bold),
+                ForeColor = Theme.AccentGreen,
+                AutoSize = true,
+                Margin = new Padding(0, 0, 0, 4)
+            };
+            var lblLiterSub = new Label
+            {
+                Text = "Versi v" + Program.AppVersion + " (" + Program.ModeLabel + ")  •  Open Source GNU GPLv3  •  Android • Windows • Linux Homelab",
+                UseMnemonic = false,
+                Font = new Font("Consolas", 8.6f),
+                ForeColor = Theme.AccentBlue,
+                AutoSize = true,
+                Margin = new Padding(0, 0, 0, 10)
+            };
+            var lblLiterDesc = new Label
+            {
+                Text = "LiTer (Linux Terminal) adalah ekosistem open-source lintas platform untuk menjalankan lingkungan Linux, Docker workspace, dan Local AI secara ringan tanpa bloat. Di Windows, LiTer hadir sebagai pengganti Docker Desktop bergaya Laragon berbasis Alpine WSL2 + Docker Engine + Full Portable Ollama AI dengan workflow 1 Folder = 1 Project, deteksi port otomatis (termasuk .env), serta kontrol RAM penuh hingga 0 MB saat dihentikan.",
+                UseMnemonic = false,
+                Font = new Font("Segoe UI", 9.2f),
+                ForeColor = Theme.TextPrimary,
+                AutoSize = true,
+                MaximumSize = new Size(860, 0),
+                Margin = new Padding(0, 0, 0, 12)
+            };
+            var literBtns = new FlowLayoutPanel
+            {
+                AutoSize = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                BackColor = Theme.BgCard,
+                Margin = new Padding(0)
+            };
+            var btnOpenSite = MakeModernBtn("🌐  liter.vibrain.id", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentGreen, 155, 34);
+            btnOpenSite.Margin = new Padding(0, 0, 10, 0);
+            btnOpenSite.Click += (s, e) => OpenExternalUrl("https://liter.vibrain.id/");
+
+            var btnOpenRepo = MakeModernBtn("📦  GitHub Repository", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentBlue, 175, 34);
+            btnOpenRepo.Margin = new Padding(0, 0, 10, 0);
+            btnOpenRepo.Click += (s, e) => OpenExternalUrl("https://github.com/vibrainstudioofficial/LiTer");
+
+            var btnOpenReleases = MakeModernBtn("⬇  Releases (APK / EXE / DEB)", Theme.BtnSurface, Theme.BgCardHover, Theme.TextPrimary, 210, 34);
+            btnOpenReleases.Click += (s, e) => OpenExternalUrl("https://github.com/vibrainstudioofficial/LiTer/releases");
+
+            literBtns.Controls.AddRange(new Control[] { btnOpenSite, btnOpenRepo, btnOpenReleases });
+            literLayout.Controls.Add(lblLiterTitle, 0, 0);
+            literLayout.Controls.Add(lblLiterSub, 0, 1);
+            literLayout.Controls.Add(lblLiterDesc, 0, 2);
+            literLayout.Controls.Add(literBtns, 0, 3);
+            cardLiter.Controls.Add(literLayout);
+
+            // 2. Card: Perbedaan Fitur Android vs Windows
+            var cardDiff = new RoundedPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                FillColor = Theme.BgCard,
+                BorderColor = Theme.BorderSubtle,
+                TopAccentColor = Theme.AccentBlue,
+                Padding = new Padding(18, 16, 18, 16),
+                Margin = new Padding(0, 0, 0, 12)
+            };
+            var diffOuter = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 1,
+                BackColor = Theme.BgCard
+            };
+            diffOuter.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+
+            var lblDiffTitle = new Label
+            {
+                Text = "Perbedaan Fitur: LiTer Android vs LiTer Windows",
+                UseMnemonic = false,
+                Font = new Font("Segoe UI", 11.2f, FontStyle.Bold),
+                ForeColor = Theme.TextPrimary,
+                AutoSize = true,
+                Margin = new Padding(0, 0, 0, 4)
+            };
+            var lblDiffIntro = new Label
+            {
+                Text = "Masing-masing versi dirancang sesuai kapabilitas sistem operasinya agar tetap cepat, stabil, dan saling melengkapi:",
+                UseMnemonic = false,
+                Font = new Font("Segoe UI", 8.8f),
+                ForeColor = Theme.TextMuted,
+                AutoSize = true,
+                Margin = new Padding(0, 0, 0, 10)
+            };
+
+            var tblDiff = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 3,
+                BackColor = Theme.BgInput,
+                CellBorderStyle = TableLayoutPanelCellBorderStyle.Single,
+                Margin = new Padding(0, 0, 0, 10)
+            };
+            tblDiff.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 20f));
+            tblDiff.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40f));
+            tblDiff.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40f));
+
+            string[,] rows = new string[,]
+            {
+                { "ASPEK", "LiTer Android (LiTer.apk)", "LiTer Windows (LiTer.exe)" },
+                { "Peran Utama", "Mobile Linux CLI Workstation & Remote Client di HP / Tablet.", "Lightweight Local Docker Workstation ala Laragon + Local AI." },
+                { "Distro & Engine", "Debian 13 (Trixie) ARM64 offline via Termux PRoot (tanpa root, apt/dpkg).", "Alpine Linux x86_64 via WSL2 (sparseVhd=true, apk + Docker Compose)." },
+                { "Docker Daemon", "Tidak ada dockerd lokal (diblokir kernel non-root); pakai remote CLI via SSH (DOCKER_HOST=ssh://...).", "Docker Engine & Docker Compose penuh berjalan otomatis di WSL2." },
+                { "UI & Manajemen Project", "Terminal murni multi-tab, extra keys, tombol PASTE, liter-help, install interaktif [y/N].", "Dashboard GUI dark-mode, 1 Folder = 1 Project, Multi-Module Wizard, deteksi port & .env." },
+                { "Local AI (Ollama)", "Terhubung ke Ollama di PC Windows / Homelab lewat jaringan LAN atau SSH.", "Full Portable Ollama Engine (GPU/CPU), Live Model Browser, & preset Open WebUI." },
+                { "Kontrol Resource", "Foreground Service menjaga sesi terminal tetap hidup di latar belakang.", "Auto-shrink VHDX, .wslconfig, minimize ke tray, & Exit / Stop All (0 MB RAM)." }
+            };
+
+            for (int r = 0; r < rows.GetLength(0); r++)
+            {
+                bool isHdr = (r == 0);
+                Color rowBg = isHdr ? Color.FromArgb(26, 30, 42) : (r % 2 == 1 ? Theme.BgInput : Color.FromArgb(17, 19, 26));
+                for (int c = 0; c < 3; c++)
+                {
+                    Color fg = Theme.TextPrimary;
+                    if (isHdr)
+                        fg = (c == 1) ? Theme.AccentGreen : (c == 2 ? Theme.AccentBlue : Theme.TextMuted);
+                    else if (c == 0)
+                        fg = Theme.AccentAmber;
+
+                    var cell = new Label
+                    {
+                        Text = rows[r, c],
+                        UseMnemonic = false,
+                        Dock = DockStyle.Fill,
+                        AutoSize = true,
+                        BackColor = rowBg,
+                        ForeColor = fg,
+                        Font = new Font("Segoe UI", isHdr ? 8.6f : 8.7f, (isHdr || c == 0) ? FontStyle.Bold : FontStyle.Regular),
+                        Padding = new Padding(8, 6, 8, 6),
+                        Margin = new Padding(0)
+                    };
+                    tblDiff.Controls.Add(cell, c, r);
+                }
+            }
+
+            var lblDiffNote = new Label
+            {
+                Text = "Sinergi: Gunakan LiTer Android sebagai remote terminal / Docker CLI via SSH untuk mengontrol container & Ollama yang berjalan di LiTer Windows atau server Linux Homelab Anda.",
+                UseMnemonic = false,
+                Font = new Font("Segoe UI", 8.6f, FontStyle.Italic),
+                ForeColor = Theme.TextMuted,
+                AutoSize = true,
+                MaximumSize = new Size(860, 0),
+                Margin = new Padding(0)
+            };
+
+            diffOuter.Controls.Add(lblDiffTitle, 0, 0);
+            diffOuter.Controls.Add(lblDiffIntro, 0, 1);
+            diffOuter.Controls.Add(tblDiff, 0, 2);
+            diffOuter.Controls.Add(lblDiffNote, 0, 3);
+            cardDiff.Controls.Add(diffOuter);
+
+            // 3. Card (Paling Bawah): About Vibrain Studio
+            var cardVibrain = new RoundedPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                FillColor = Theme.BgCard,
+                BorderColor = Theme.BorderSubtle,
+                TopAccentColor = Theme.AccentPurple,
+                Padding = new Padding(18, 16, 18, 16),
+                Margin = new Padding(0)
+            };
+            var vibLayout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 1,
+                BackColor = Theme.BgCard
+            };
+            vibLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+
+            var lblVibTitle = new Label
+            {
+                Text = "About Vibrain Studio",
+                UseMnemonic = false,
+                Font = new Font("Segoe UI", 11.5f, FontStyle.Bold),
+                ForeColor = Theme.AccentPurple,
+                AutoSize = true,
+                Margin = new Padding(0, 0, 0, 6)
+            };
+            var lblVibDesc = new Label
+            {
+                Text = "Vibrain Studio adalah studio pengembangan perangkat lunak independen di balik ekosistem LiTer. Kami berfokus merancang developer tools, infrastruktur lokal, dan utilitas open-source yang ringan, portabel, efisien terhadap RAM/disk, serta mudah digunakan lintas perangkat — mulai dari smartphone Android, desktop Windows, hingga server Linux Homelab.",
+                UseMnemonic = false,
+                Font = new Font("Segoe UI", 9.1f),
+                ForeColor = Theme.TextPrimary,
+                AutoSize = true,
+                MaximumSize = new Size(860, 0),
+                Margin = new Padding(0, 0, 0, 10)
+            };
+            var lblVibMeta = new Label
+            {
+                Text = "Website : https://vibrain.id\nLiTer   : https://liter.vibrain.id\nGitHub  : https://github.com/vibrainstudioofficial\nLisensi : GNU General Public License v3.0 (GPLv3) — © Vibrain Studio",
+                UseMnemonic = false,
+                Font = new Font("Consolas", 8.6f),
+                ForeColor = Theme.TextMuted,
+                AutoSize = true,
+                Margin = new Padding(0, 0, 0, 10)
+            };
+            var vibBtns = new FlowLayoutPanel
+            {
+                AutoSize = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                BackColor = Theme.BgCard,
+                Margin = new Padding(0)
+            };
+            var btnVibWeb = MakeModernBtn("🌐  Kunjungi vibrain.id", Theme.BtnSurface, Theme.BgCardHover, Theme.AccentPurple, 180, 34);
+            btnVibWeb.Margin = new Padding(0, 0, 10, 0);
+            btnVibWeb.Click += (s, e) => OpenExternalUrl("https://vibrain.id/");
+
+            var btnVibGithub = MakeModernBtn("🐙  GitHub Vibrain Studio", Theme.BtnSurface, Theme.BgCardHover, Theme.TextPrimary, 190, 34);
+            btnVibGithub.Click += (s, e) => OpenExternalUrl("https://github.com/vibrainstudioofficial");
+
+            vibBtns.Controls.AddRange(new Control[] { btnVibWeb, btnVibGithub });
+            vibLayout.Controls.Add(lblVibTitle, 0, 0);
+            vibLayout.Controls.Add(lblVibDesc, 0, 1);
+            vibLayout.Controls.Add(lblVibMeta, 0, 2);
+            vibLayout.Controls.Add(vibBtns, 0, 3);
+            cardVibrain.Controls.Add(vibLayout);
+
+            stack.Controls.Add(cardLiter, 0, 0);
+            stack.Controls.Add(cardDiff, 0, 1);
+            stack.Controls.Add(cardVibrain, 0, 2);
+
+            page.Controls.Add(stack);
+            page.Resize += (s, e) =>
+            {
+                int maxW = Math.Max(420, page.ClientSize.Width - 64);
+                lblLiterDesc.MaximumSize = new Size(maxW, 0);
+                lblDiffIntro.MaximumSize = new Size(maxW, 0);
+                lblDiffNote.MaximumSize = new Size(maxW, 0);
+                lblVibDesc.MaximumSize = new Size(maxW, 0);
+            };
+            return page;
+        }
+
+        private void OpenExternalUrl(string url)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                AppendLog("Gagal membuka tautan " + url + ": " + ex.Message);
+            }
+        }
+
         private DataGridView CreateModernDarkGrid()
         {
             var g = new DataGridView
@@ -1325,11 +1642,13 @@ namespace LiTerWindows
             pageOllama.Visible = key == "ollama";
             pageConsole.Visible = key == "console";
             pageSettings.Visible = key == "settings";
+            pageAbout.Visible = key == "about";
 
             navDashboard.IsNavActive = key == "dashboard";
             navOllama.IsNavActive = key == "ollama";
             navConsole.IsNavActive = key == "console";
             navSettings.IsNavActive = key == "settings";
+            navAbout.IsNavActive = key == "about";
 
             if (navDashboard != null)
             {
@@ -1337,12 +1656,14 @@ namespace LiTerWindows
                 navOllama.Font = new Font("Segoe UI", 9.2f, navOllama.IsNavActive ? FontStyle.Bold : FontStyle.Regular);
                 navConsole.Font = new Font("Segoe UI", 9.2f, navConsole.IsNavActive ? FontStyle.Bold : FontStyle.Regular);
                 navSettings.Font = new Font("Segoe UI", 9.2f, navSettings.IsNavActive ? FontStyle.Bold : FontStyle.Regular);
+                navAbout.Font = new Font("Segoe UI", 9.2f, navAbout.IsNavActive ? FontStyle.Bold : FontStyle.Regular);
             }
 
             navDashboard.Invalidate();
             navOllama.Invalidate();
             navConsole.Invalidate();
             navSettings.Invalidate();
+            navAbout.Invalidate();
         }
 
         private void AppendLog(string line)
